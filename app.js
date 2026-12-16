@@ -167,10 +167,10 @@
 
   function demoState(ym) {
     return {
-      version: 1,
+      version: 2,
       members: [
-        { id: 'm1', name: 'Анна', income: 140000, payday: 10 },
-        { id: 'm2', name: 'Иван', income: 100000, payday: 25 }
+        { id: 'm1', name: 'Анна', salary: 80000, advance: 60000 },
+        { id: 'm2', name: 'Иван', salary: 60000, advance: 40000 }
       ],
       expenses: [
         { id: 'exp-mortgage', name: 'Ипотека', amount: 52000, share1: 30000, dueDay: 20, icon: 'home' },
@@ -190,10 +190,10 @@
 
   function emptyState(ym) {
     return {
-      version: 1,
+      version: 2,
       members: [
-        { id: 'm1', name: 'Член 1', income: 0, payday: 10 },
-        { id: 'm2', name: 'Член 2', income: 0, payday: 25 }
+        { id: 'm1', name: 'Член 1', salary: 0, advance: 0 },
+        { id: 'm2', name: 'Член 2', salary: 0, advance: 0 }
       ],
       expenses: [],
       savingsItem: { id: 'savings', name: 'Накопления', amount: 0, share1: 0, dueDay: 25, icon: 'piggy' },
@@ -224,11 +224,21 @@
     const members = [0, 1].map(function (i) {
       const src = rawMembers[i] && typeof rawMembers[i] === 'object' ? rawMembers[i] : {};
       const rawName = typeof src.name === 'string' ? src.name.trim() : '';
+      let salary;
+      let advance;
+      if (src.salary != null || src.advance != null) {
+        salary = clampAmount(src.salary);
+        advance = clampAmount(src.advance);
+      } else {
+        const total = clampAmount(src.income);
+        advance = Math.floor(total / 2);
+        salary = total - advance;
+      }
       return {
         id: i === 0 ? 'm1' : 'm2',
         name: (rawName || base.members[i].name).slice(0, 24),
-        income: clampAmount(src.income),
-        payday: Number(src.payday) === 25 ? 25 : 10
+        salary: salary,
+        advance: advance
       };
     });
     const rawExpenses = Array.isArray(raw.expenses) ? raw.expenses : [];
@@ -245,7 +255,7 @@
     };
     let ym = currentYm();
     if (raw.ui && typeof raw.ui.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw.ui.month)) ym = raw.ui.month;
-    return { version: 1, members: members, expenses: expenses, savingsItem: savingsItem, savings: savings, ui: { month: ym } };
+    return { version: 2, members: members, expenses: expenses, savingsItem: savingsItem, savings: savings, ui: { month: ym } };
   }
 
   function loadState() {
@@ -278,6 +288,8 @@
     const m = state.members[index];
     return m && m.name.trim() ? m.name.trim() : 'Член ' + (index + 1);
   }
+  function memberTotal(m) { return clampAmount(m && m.salary) + clampAmount(m && m.advance); }
+  function memberIncome(index) { return memberTotal(state.members[index]); }
   function memberInitials(index) { return initials(displayName(index)); }
 
   // ───────────────────────────── Расчёты ─────────────────────────────
@@ -304,14 +316,21 @@
       eventsByDate[ev.dateKey].push(ev);
     }
 
-    const incomeEvents = s.members.map(function (m, idx) {
-      const payday = m.payday === 25 ? 25 : 10;
-      const date = new Date(year, monthIndex, payday);
-      return {
-        type: 'income', memberIndex: idx, memberId: m.id, name: displayName(idx), amount: m.income,
-        payday: payday, period: payday === 10 ? 1 : 2, date: date, dateKey: dateKey(date)
-      };
-    }).filter(function (ev) { return ev.amount > 0; });
+    const incomeEvents = [];
+    s.members.forEach(function (m, idx) {
+      [
+        { paymentKind: 'salary', label: 'Зарплата', day: 10, period: 1, amount: clampAmount(m.salary) },
+        { paymentKind: 'advance', label: 'Аванс', day: 25, period: 2, amount: clampAmount(m.advance) }
+      ].forEach(function (payout) {
+        if (payout.amount <= 0) return;
+        const date = new Date(year, monthIndex, payout.day);
+        incomeEvents.push({
+          type: 'income', paymentKind: payout.paymentKind, label: payout.label,
+          memberIndex: idx, memberId: m.id, name: displayName(idx), amount: payout.amount,
+          payday: payout.day, period: payout.period, date: date, dateKey: dateKey(date)
+        });
+      });
+    });
     incomeEvents.forEach(addEvent);
 
     function makeEntry(item, kind) {
@@ -355,8 +374,8 @@
     periods[2].closing = periods[2].opening + periods[2].incomeTotal - periods[2].obligationsTotal;
     periods[2].available = periods[2].opening + periods[2].incomeTotal;
 
-    const income1 = s.members[0].income;
-    const income2 = s.members[1].income;
+    const income1 = memberTotal(s.members[0]);
+    const income2 = memberTotal(s.members[1]);
     const incomeTotal = income1 + income2;
     const expenseTotal = regularEntries.reduce(function (sum, en) { return sum + en.amount; }, 0);
     const savingsTotal = savingsEntry.amount;
@@ -566,12 +585,26 @@
       '</button>';
   }
 
+  function summarizeIncomeEvents(events) {
+    if (!events || !events.length) return '';
+    const groups = [];
+    events.forEach(function (ev) {
+      let group = groups.find(function (g) { return g.kind === ev.paymentKind; });
+      if (!group) {
+        group = { kind: ev.paymentKind, label: ev.label, names: [], date: ev.date };
+        groups.push(group);
+      }
+      group.names.push(ev.name);
+    });
+    return groups.map(function (g) {
+      return g.label + ': ' + g.names.map(esc).join(', ') + ' · ' + formatDayMonthShort(g.date);
+    }).join('; ');
+  }
+
   function periodMiniHTML(period, calc) {
     const available = period.available;
     const usedPct = available > 0 ? clamp(period.obligationsTotal / available * 100, 0, 100) : (period.obligationsTotal > 0 ? 100 : 0);
-    const sources = period.incomeEvents.length
-      ? period.incomeEvents.map(function (ev) { return esc(ev.name) + ' · ' + formatDayMonthShort(ev.date); }).join(', ')
-      : 'выплат нет';
+    const sources = period.incomeEvents.length ? summarizeIncomeEvents(period.incomeEvents) : 'выплат нет';
     const carryRow = period.index === 2 && period.opening !== 0
       ? '<div class="pm-row pm-row--carry"><span>Остаток с прошлого периода</span><b>' + signedMoney(period.opening) + '</b></div>'
       : '';
@@ -653,7 +686,7 @@
       ? 'Из них ' + money(calc.obligationsTotal) + ' — обязательные расходы и накопления'
       : (calc.obligationsTotal > 0 ? 'Добавьте доход — статьи уже рассчитаны' : 'Укажите доходы членов семьи, чтобы начать планирование');
     const heroMembers = state.members.map(function (m, idx) {
-      return '<div class="hero-member"><i class="dot dot--m' + (idx + 1) + '"></i><span class="hero-member-name">' + esc(displayName(idx)) + '</span><span class="hero-member-amount">' + money(m.income) + '</span></div>';
+      return '<div class="hero-member"><i class="dot dot--m' + (idx + 1) + '"></i><span class="hero-member-name">' + esc(displayName(idx)) + '</span><span class="hero-member-amount">' + money(memberTotal(m)) + '</span></div>';
     }).join('');
     const heroSegments = [
       { raw: alloc.expenseRaw, color: '#8FD3B6' },
@@ -752,7 +785,7 @@
   // ───────────────────────────── Доходы ─────────────────────────────
 
   function memberShareInner(index, calc) {
-    const income = state.members[index].income;
+    const income = memberIncome(index);
     const pct = calc.incomeTotal > 0 ? Math.round(income / calc.incomeTotal * 100) : 0;
     const text = calc.incomeTotal > 0
       ? 'Доля в доходе семьи — <b>' + pct + '%</b>'
@@ -766,11 +799,12 @@
     const s2 = calc.incomeTotal > 0 ? calc.income2 / calc.incomeTotal * 100 : 0;
     const p1 = Math.round(s1);
     const p2 = Math.round(s2);
-    const paydays = [0, 1].map(function (i) {
-      const m = state.members[i];
-      const period = m.payday === 25 ? '25–9' : '10–24';
-      return esc(displayName(i)) + ' — ' + m.payday + '-го числа (период ' + period + ')';
-    }).join(', ');
+    let salaryTotal = 0;
+    let advanceTotal = 0;
+    state.members.forEach(function (m) {
+      salaryTotal += clampAmount(m.salary);
+      advanceTotal += clampAmount(m.advance);
+    });
     const segments = [];
     if (s1 > 0) segments.push('<span style="width:' + s1.toFixed(2) + '%;background:var(--m1)"></span>');
     if (s2 > 0) segments.push('<span style="width:' + s2.toFixed(2) + '%;background:var(--m2)"></span>');
@@ -781,7 +815,7 @@
       '<span><i class="dot dot--m1"></i> ' + esc(displayName(0)) + ' — <b>' + money(calc.income1) + '</b> · ' + p1 + '%</span>' +
       '<span><i class="dot dot--m2"></i> ' + esc(displayName(1)) + ' — <b>' + money(calc.income2) + '</b> · ' + p2 + '%</span>' +
       '</div>' +
-      '<div class="income-summary-note">Выплаты: ' + paydays + '. Доходы повторяются каждый месяц; день выплаты определяет период, в котором сумма появится в календаре.</div>' +
+      '<div class="income-summary-note">25-го — аванс за первую половину месяца (рабочие дни 1–15): <b>' + money(advanceTotal) + '</b>. 10-го — зарплата за вторую половину (рабочие дни 15–31): <b>' + money(salaryTotal) + '</b>. Выплаты повторяются каждый месяц.</div>' +
       '</div>';
   }
 
@@ -790,31 +824,31 @@
       const m = state.members[idx];
       const color = idx + 1;
       const pillClass = color === 1 ? 'pill-coral' : 'pill-blue';
-      const nextMonth = (calc.monthIndex + 1) % 12;
-      const hint = m.payday === 10
-        ? 'Доход поступит в первом периоде — с 10 по 24 ' + MONTHS_GEN[calc.monthIndex] + '.'
-        : 'Доход поступит во втором периоде — с 25 ' + MONTHS_GEN[calc.monthIndex] + ' по 9 ' + MONTHS_GEN[nextMonth] + '.';
       return '<article class="card member-card member-card--m' + color + '">' +
         '<div class="member-card-head"><span class="avatar avatar--m' + color + '" data-avatar="' + idx + '">' + esc(memberInitials(idx)) + '</span>' +
-        '<div class="member-card-title-wrap"><div class="member-card-title">Член семьи ' + (idx + 1) + '</div><div class="member-card-sub">Доход и день выплаты</div></div>' +
-        '<span class="pill ' + pillClass + '">Выплата ' + m.payday + '-го</span></div>' +
+        '<div class="member-card-title-wrap"><div class="member-card-title">Член семьи ' + (idx + 1) + '</div><div class="member-card-sub">Зарплата 10-го · аванс 25-го</div></div>' +
+        '<span class="pill ' + pillClass + '">Дважды в месяц</span></div>' +
         '<div class="member-form">' +
         '<label class="field" for="memberName' + idx + '"><span class="field-label">Имя</span>' +
         '<input class="input member-name-input" id="memberName' + idx + '" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Например, Анна" value="' + esc(m.name) + '" data-bind="member-name" data-index="' + idx + '"></label>' +
-        '<label class="field" for="memberIncome' + idx + '"><span class="field-label">Доход в месяц</span>' +
-        '<span class="member-income-wrap"><input class="input member-income-input" id="memberIncome' + idx + '" type="text" inputmode="numeric" autocomplete="off" value="' + fmt(m.income) + '" data-bind="member-income" data-index="' + idx + '"><span class="member-income-suffix">₽ / мес</span></span></label>' +
+        '<div class="payout-grid">' +
+        '<label class="field payout-field" for="memberSalary' + idx + '"><span class="field-label">Зарплата <span class="label-pill">10 число</span></span>' +
+        '<span class="member-income-wrap"><input class="input member-income-input" id="memberSalary' + idx + '" type="text" inputmode="numeric" autocomplete="off" value="' + fmt(m.salary) + '" data-bind="member-salary" data-index="' + idx + '"><span class="member-income-suffix">₽</span></span>' +
+        '<span class="field-hint">За 2-ю половину месяца · 15–31</span></label>' +
+        '<label class="field payout-field" for="memberAdvance' + idx + '"><span class="field-label">Аванс <span class="label-pill">25 число</span></span>' +
+        '<span class="member-income-wrap"><input class="input member-income-input" id="memberAdvance' + idx + '" type="text" inputmode="numeric" autocomplete="off" value="' + fmt(m.advance) + '" data-bind="member-advance" data-index="' + idx + '"><span class="member-income-suffix">₽</span></span>' +
+        '<span class="field-hint">За 1-ю половину месяца · 1–15</span></label>' +
+        '</div>' +
+        '<div class="member-total-box">' +
+        '<div class="member-total-main"><span class="field-label">Доход в месяц</span><div class="member-total-value" id="memberTotal' + idx + '">' + money(memberIncome(idx)) + '</div></div>' +
         '<div class="member-share" id="memberShare' + idx + '">' + memberShareInner(idx, calc) + '</div>' +
-        '<div class="field"><span class="field-label" id="paydayLabel' + idx + '">День выплаты</span>' +
-        '<div class="payday-group" role="group" aria-labelledby="paydayLabel' + idx + '">' +
-        '<button type="button" class="payday-option' + (m.payday === 10 ? ' is-active' : '') + '" data-action="set-payday" data-index="' + idx + '" data-day="10" aria-pressed="' + (m.payday === 10 ? 'true' : 'false') + '"><strong>10 число</strong><span>Период 10–24</span></button>' +
-        '<button type="button" class="payday-option' + (m.payday === 25 ? ' is-active' : '') + '" data-action="set-payday" data-index="' + idx + '" data-day="25" aria-pressed="' + (m.payday === 25 ? 'true' : 'false') + '"><strong>25 число</strong><span>Период 25–9</span></button>' +
-        '</div><p class="field-hint">' + hint + '</p></div>' +
+        '</div>' +
         '</div></article>';
     }).join('');
 
     return pageHead({
       title: 'Доходы семьи',
-      desc: 'Укажите, сколько в месяц получает каждый член семьи и в какой день приходят деньги. Эти суммы повторяются каждый месяц.'
+      desc: 'Укажите зарплату 10-го и аванс 25-го для каждого члена семьи. Оба получают деньги дважды в месяц: 25-го — за первую половину (1–15), 10-го — за вторую (15–31).'
     }) +
       '<div class="income-layout">' +
       '<div class="income-grid">' + cards + '</div>' +
@@ -923,8 +957,8 @@
   }
 
   function incomeChipHTML(ev) {
-    return '<button type="button" class="cal-chip cal-chip--income cal-chip--m' + (ev.memberIndex + 1) + '" data-action="navigate" data-view="income" title="Доход: ' + esc(ev.name) + ' — ' + money(ev.amount) + '">' +
-      '<span class="cal-chip-top">' + icon('wallet') + '<span class="cal-chip-name">' + esc(ev.name) + '</span></span>' +
+    return '<button type="button" class="cal-chip cal-chip--income cal-chip--m' + (ev.memberIndex + 1) + '" data-action="navigate" data-view="income" title="' + esc(ev.label) + ': ' + esc(ev.name) + ' — ' + money(ev.amount) + '">' +
+      '<span class="cal-chip-top">' + icon('wallet') + '<span class="cal-chip-name">' + esc(ev.label) + ' · ' + esc(ev.name) + '</span></span>' +
       '<span class="cal-chip-amount">+' + money(ev.amount) + '</span></button>';
   }
 
@@ -975,7 +1009,7 @@
   function periodCardHTML(period, calc) {
     const days = period.index === 1 ? 15 : calc.totalDays - 15;
     const incomeSub = period.incomeEvents.length
-      ? period.incomeEvents.map(function (ev) { return esc(ev.name) + ' · ' + formatDayMonthShort(ev.date); }).join(', ')
+      ? summarizeIncomeEvents(period.incomeEvents)
       : 'В этом периоде выплат нет';
     const savingSub = period.savingsTotal > 0 ? 'включая накопления ' + money(period.savingsTotal) : 'только постоянные статьи';
     let resultSub;
@@ -1013,9 +1047,12 @@
     }
     return events.map(function (ev) {
       if (ev.type === 'income') {
+        const purpose = ev.paymentKind === 'advance'
+          ? '25-го числа · аванс за 1-ю половину месяца (1–15)'
+          : '10-го числа · зарплата за 2-ю половину месяца (15–31)';
         return '<div class="day-event">' +
           '<span class="avatar avatar--sm avatar--m' + (ev.memberIndex + 1) + '">' + esc(initials(ev.name)) + '</span>' +
-          '<div class="day-event-main"><div class="day-event-name">Доход · ' + esc(ev.name) + '</div><div class="day-event-meta">Выплата ' + ev.payday + '-го числа</div></div>' +
+          '<div class="day-event-main"><div class="day-event-name">' + esc(ev.label) + ' · ' + esc(ev.name) + '</div><div class="day-event-meta">' + purpose + '</div></div>' +
           '<div class="day-event-amount day-event-amount--income">+' + money(ev.amount) + '</div>' +
           '<button type="button" class="icon-btn" data-action="navigate" data-view="income" aria-label="Изменить доход" title="Изменить доход">' + icon('pencil') + '</button>' +
           '</div>';
@@ -1053,7 +1090,7 @@
       '</section>';
     return pageHead({
       title: 'Календарь платежей',
-      desc: 'Цикл разделён на два периода — с 10 по 24 и с 25 по 9 число. Нажмите на день, чтобы увидеть детали.'
+      desc: 'Цикл разделён на два периода — с 10 по 24 и с 25 по 9 число. 10-го приходит зарплата, 25-го — аванс. Нажмите на день, чтобы увидеть детали.'
     }) +
       '<div class="calendar-layout">' +
       '<div class="cal-summary-grid">' + periodCardHTML(calc.periods[1], calc) + periodCardHTML(calc.periods[2], calc) + '</div>' +
@@ -1449,6 +1486,8 @@
     const summary = document.getElementById('incomeSummary');
     if (summary) summary.innerHTML = incomeSummaryInner(calc);
     [0, 1].forEach(function (i) {
+      const total = document.getElementById('memberTotal' + i);
+      if (total) total.textContent = money(memberIncome(i));
       const share = document.getElementById('memberShare' + i);
       if (share) share.innerHTML = memberShareInner(i, calc);
       const avatar = document.querySelector('[data-avatar="' + i + '"]');
@@ -1484,8 +1523,8 @@
   }
 
   function splitByIncome(amount) {
-    const inc1 = state.members[0].income;
-    const inc2 = state.members[1].income;
+    const inc1 = memberIncome(0);
+    const inc2 = memberIncome(1);
     const total = inc1 + inc2;
     if (total <= 0) return Math.floor(amount / 2);
     return clamp(Math.round(amount * inc1 / total), 0, amount);
@@ -1826,16 +1865,6 @@
         renderApp();
         break;
       }
-      case 'set-payday': {
-        const idx = Number(actionEl.dataset.index);
-        const day = Number(actionEl.dataset.day) === 25 ? 25 : 10;
-        if (idx === 0 || idx === 1) {
-          state.members[idx].payday = day;
-          saveState();
-          renderApp();
-        }
-        break;
-      }
       case 'select-day':
         if (actionEl.dataset.date) handleSelectDay(actionEl.dataset.date);
         break;
@@ -1892,10 +1921,10 @@
         saveState();
         updateIncomeLive();
       }
-    } else if (bind === 'member-income') {
+    } else if (bind === 'member-salary' || bind === 'member-advance') {
       const idx = Number(el.dataset.index);
       if (idx === 0 || idx === 1) {
-        state.members[idx].income = formatMoneyField(el);
+        state.members[idx][bind === 'member-salary' ? 'salary' : 'advance'] = formatMoneyField(el);
         saveState();
         updateIncomeLive();
       }
@@ -1950,11 +1979,12 @@
       }
       saveState();
       updateIncomeLive();
-    } else if (el.matches('[data-bind="member-income"]')) {
+    } else if (el.matches('[data-bind="member-salary"], [data-bind="member-advance"]')) {
       const idx = Number(el.dataset.index);
       if (idx !== 0 && idx !== 1) return;
-      state.members[idx].income = parseMoney(el.value);
-      el.value = fmt(state.members[idx].income);
+      const field = el.dataset.bind === 'member-salary' ? 'salary' : 'advance';
+      state.members[idx][field] = parseMoney(el.value);
+      el.value = fmt(state.members[idx][field]);
       saveState();
       updateIncomeLive();
     } else if (el.matches('[data-bind="goal-name"]')) {
