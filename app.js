@@ -33,6 +33,7 @@
   const WEEKDAYS_FULL = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
 
   const EXPENSE_ICONS = ['home', 'zap', 'cart', 'heart', 'car', 'wifi', 'credit-card', 'coffee', 'plane', 'gift', 'book', 'dumbbell', 'paw', 'phone', 'music', 'shield', 'wallet', 'piggy'];
+  const MAX_PARTS = 8;
   const ICON_TITLES = {
     home: 'Жильё', zap: 'Коммунальные услуги', cart: 'Продукты', heart: 'Здоровье', car: 'Транспорт', wifi: 'Связь и интернет',
     'credit-card': 'Кредиты', coffee: 'Кафе и развлечения', plane: 'Путешествия', gift: 'Подарки', book: 'Образование',
@@ -168,6 +169,19 @@
     if (index === 1) return '10–24 ' + MONTHS_GEN[monthIndex];
     return '25 ' + MONTHS_GEN[monthIndex] + ' — 9 ' + MONTHS_GEN[nextMonth];
   }
+  function formatPartDates(parts) {
+    if (!parts || !parts.length) return '';
+    const first = parts[0].date;
+    const sameMonth = parts.every(function (p) { return p.date.getMonth() === first.getMonth() && p.date.getFullYear() === first.getFullYear(); });
+    if (sameMonth) return parts.map(function (p) { return p.date.getDate(); }).join(', ') + ' ' + MONTHS_SHORT[first.getMonth()];
+    return parts.map(function (p) { return formatDayMonthShort(p.date); }).join(', ');
+  }
+  function partsScheduleText(parts) {
+    if (!parts || !parts.length) return '';
+    return parts.map(function (p) {
+      return formatDayMonthShort(p.date) + ' · ' + (p.period === 1 ? '10–24' : '25–9');
+    }).join(' / ');
+  }
   function todayLabel() {
     const d = new Date();
     return d.getDate() + ' ' + MONTHS_GEN[d.getMonth()] + ', ' + WEEKDAYS_FULL[d.getDay()];
@@ -221,7 +235,7 @@
 
   function normalizeItem(raw, kind) {
     if (!raw || typeof raw !== 'object') {
-      if (kind === 'savings') return { id: 'savings', name: 'Накопления', amount: 0, share1: 0, dueDay: 25, icon: 'piggy' };
+      if (kind === 'savings') return { id: 'savings', name: 'Накопления', amount: 0, share1: 0, dueDay: 25, icon: 'piggy', parts: [{ day: 25, amount: 0 }] };
       return null;
     }
     const amount = clampAmount(raw.amount);
@@ -232,7 +246,19 @@
     const name = (rawName || (kind === 'savings' ? 'Накопления' : 'Статья')).slice(0, 40);
     const iconName = typeof raw.icon === 'string' && window.ICON_PATHS[raw.icon] ? raw.icon : (kind === 'savings' ? 'piggy' : 'wallet');
     const id = kind === 'savings' ? 'savings' : (typeof raw.id === 'string' && raw.id ? raw.id : uid('exp'));
-    return { id: id, name: name, amount: amount, share1: share1, dueDay: dueDay, icon: iconName };
+    let parts = [];
+    if (Array.isArray(raw.parts)) {
+      parts = raw.parts.slice(0, 8).map(function (p) {
+        let day = Math.round(Number(p && p.day));
+        if (!(day >= 1 && day <= 31)) day = dueDay;
+        return { day: day, amount: clampAmount(p && p.amount) };
+      }).filter(function (p) { return p.amount > 0; });
+    }
+    if (!parts.length) parts = [{ day: dueDay, amount: amount }];
+    const partsSum = parts.reduce(function (sum, p) { return sum + p.amount; }, 0);
+    if (amount <= 0) parts = [{ day: parts[0] ? parts[0].day : dueDay, amount: 0 }];
+    else if (partsSum !== amount) parts = [{ day: dueDay, amount: amount }];
+    return { id: id, name: name, amount: amount, share1: share1, dueDay: parts[0].day, icon: iconName, parts: parts };
   }
 
   function normalizeState(raw) {
@@ -278,12 +304,12 @@
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return demoState(currentYm());
+      if (!raw) return normalizeState(demoState(currentYm()));
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return demoState(currentYm());
+      if (!parsed || typeof parsed !== 'object') return normalizeState(demoState(currentYm()));
       return normalizeState(parsed);
     } catch (err) {
-      return demoState(currentYm());
+      return normalizeState(demoState(currentYm()));
     }
   }
 
@@ -367,19 +393,43 @@
     });
     incomeEvents.forEach(addEvent);
 
-    function makeEntry(item, kind) {
-      const date = getItemDate(year, monthIndex, item.dueDay);
-      const share1 = Math.min(item.share1, item.amount);
+    function makeLogicalEntry(item, kind) {
+      const partsInput = Array.isArray(item.parts) && item.parts.length ? item.parts : [{ day: item.dueDay, amount: item.amount }];
+      const totalAmount = item.amount;
+      const totalShare1 = Math.min(item.share1, totalAmount);
+      let allocatedShare1 = 0;
+      let remainingAfter = totalAmount;
+      const partEntries = partsInput.map(function (part, idx) {
+        const amount = clampAmount(part.amount);
+        remainingAfter -= amount;
+        const minShare = Math.max(0, totalShare1 - allocatedShare1 - Math.max(0, remainingAfter));
+        const maxShare = Math.min(amount, totalShare1 - allocatedShare1);
+        const rawShare = totalAmount > 0 ? Math.round(amount * totalShare1 / totalAmount) : 0;
+        const share1 = idx === partsInput.length - 1
+          ? clamp(totalShare1 - allocatedShare1, minShare, maxShare)
+          : clamp(rawShare, minShare, maxShare);
+        allocatedShare1 += share1;
+        const day = part.day;
+        const date = getItemDate(year, monthIndex, day);
+        return {
+          type: 'item', kind: kind, id: item.id, name: item.name, icon: item.icon,
+          amount: amount, share1: share1, share2: amount - share1, day: day, dueDay: day,
+          period: getPeriodForDay(day), date: date, dateKey: dateKey(date),
+          partIndex: idx, partsCount: partsInput.length, itemTotal: totalAmount
+        };
+      });
       return {
-        type: 'item', kind: kind, id: item.id, name: item.name, icon: item.icon, dueDay: item.dueDay,
-        amount: item.amount, share1: share1, share2: item.amount - share1, date: date, dateKey: dateKey(date),
-        period: getPeriodForDay(item.dueDay)
+        type: 'item', kind: kind, id: item.id, name: item.name, icon: item.icon,
+        amount: totalAmount, share1: totalShare1, share2: totalAmount - totalShare1,
+        parts: partEntries, dueDay: partEntries[0].day
       };
     }
 
-    const regularEntries = s.expenses.map(function (item) { return makeEntry(item, 'expense'); });
-    const savingsEntry = makeEntry(s.savingsItem, 'savings');
-    const allEntries = regularEntries.concat([savingsEntry]);
+    const regularEntries = s.expenses.map(function (item) { return makeLogicalEntry(item, 'expense'); });
+    const savingsEntry = makeLogicalEntry(s.savingsItem, 'savings');
+    const allEntries = [];
+    regularEntries.forEach(function (item) { item.parts.forEach(function (part) { allEntries.push(part); }); });
+    savingsEntry.parts.forEach(function (part) { allEntries.push(part); });
     allEntries.forEach(function (en) { if (en.amount > 0) addEvent(en); });
 
     const periods = {
@@ -614,7 +664,7 @@
     return '<button type="button" class="preview-row" data-action="edit-expense" data-id="' + esc(entry.id) + '" title="Изменить статью «' + esc(entry.name) + '»">' +
       '<span class="exp-icon exp-icon--sm">' + icon(entry.icon) + '</span>' +
       '<span class="preview-main"><span class="exp-name">' + esc(entry.name) + '</span>' +
-      '<span class="exp-meta-line"><span>' + formatDayMonthShort(entry.date) + '</span><span class="meta-dot">·</span>' + split + '</span></span>' +
+      '<span class="exp-meta-line"><span>' + formatPartDates(entry.parts) + '</span><span class="meta-dot">·</span>' + split + '</span></span>' +
       '<span class="preview-amount">' + money(entry.amount) + '</span>' +
       '</button>';
   }
@@ -903,7 +953,13 @@
 
   function fullExpenseRowHTML(entry, isSavings) {
     const metaTag = isSavings ? '<span class="mini-tag mini-tag--gold">отдельная статья</span>' : '';
-    const meta = '<div class="exp-meta">' + icon('calendar') + '<span>' + formatDayMonthShort(entry.date) + '</span><span class="meta-dot">·</span><span>Период ' + periodShortLabel(entry.period) + '</span></div>';
+    const parts = entry.parts || [];
+    const scheduleHTML = parts.length
+      ? parts.map(function (p, idx) {
+          return (idx ? '<span class="meta-sep">/</span>' : '') + '<span>' + formatDayMonthShort(p.date) + ' · ' + periodShortLabel(p.period) + '</span>';
+        }).join('')
+      : '';
+    const meta = '<div class="exp-meta">' + icon('calendar') + scheduleHTML + '</div>';
     const editBtn = '<button type="button" class="icon-btn" data-action="' + (isSavings ? 'edit-savings' : 'edit-expense') + '" data-id="' + esc(entry.id) + '" aria-label="Изменить статью «' + esc(entry.name) + '»" title="Изменить">' + icon('pencil') + '</button>';
     const actions = isSavings
       ? '<div class="exp-actions">' + editBtn + '<button type="button" class="icon-btn" data-action="navigate" data-view="savings" aria-label="Цель и прогноз накоплений" title="Цель и прогноз">' + icon('arrow-right') + '</button></div>'
@@ -998,7 +1054,8 @@
 
   function itemChipHTML(ev) {
     const isSavings = ev.kind === 'savings';
-    return '<button type="button" class="cal-chip cal-chip--' + (isSavings ? 'savings' : 'expense') + '" data-action="' + (isSavings ? 'edit-savings' : 'edit-expense') + '" data-id="' + esc(ev.id) + '" title="' + esc(ev.name) + ' — ' + money(ev.amount) + '">' +
+    const partNote = ev.partsCount > 1 ? ' (платёж ' + (ev.partIndex + 1) + ' из ' + ev.partsCount + ')' : '';
+    return '<button type="button" class="cal-chip cal-chip--' + (isSavings ? 'savings' : 'expense') + '" data-action="' + (isSavings ? 'edit-savings' : 'edit-expense') + '" data-id="' + esc(ev.id) + '" title="' + esc(ev.name) + partNote + ' — ' + money(ev.amount) + '">' +
       '<span class="cal-chip-top">' + icon(ev.icon) + '<span class="cal-chip-name">' + esc(ev.name) + '</span></span>' +
       '<span class="cal-chip-amount">' + money(ev.amount) + '</span>' +
       '<span class="cal-chip-split"><span class="cs cs--m1"><i class="dot dot--m1"></i>' + fmt(ev.share1) + '</span><span class="cs cs--m2"><i class="dot dot--m2"></i>' + fmt(ev.share2) + '</span></span>' +
@@ -1092,10 +1149,11 @@
           '</div>';
       }
       const isSavings = ev.kind === 'savings';
+      const partNote = ev.partsCount > 1 ? ' · платёж ' + (ev.partIndex + 1) + ' из ' + ev.partsCount : '';
       return '<div class="day-event">' +
         '<span class="exp-icon exp-icon--sm' + (isSavings ? ' exp-icon--savings' : '') + '">' + icon(ev.icon) + '</span>' +
         '<div class="day-event-main"><div class="day-event-name">' + esc(ev.name) + '</div>' +
-        '<div class="day-event-meta">' + (isSavings ? 'Накопления · отдельная статья' : 'Статья расходов') + '</div>' +
+        '<div class="day-event-meta">' + (isSavings ? 'Накопления · отдельная статья' : 'Статья расходов') + partNote + '</div>' +
         '<div class="split-chips split-chips--sm"><span class="split-chip"><i class="dot dot--m1"></i><span class="chip-name">' + esc(displayName(0)) + '</span><b>' + money(ev.share1) + '</b></span><span class="split-chip"><i class="dot dot--m2"></i><span class="chip-name">' + esc(displayName(1)) + '</span><b>' + money(ev.share2) + '</b></span></div></div>' +
         '<div class="day-event-amount">' + money(ev.amount) + '</div>' +
         '<button type="button" class="icon-btn" data-action="' + (isSavings ? 'edit-savings' : 'edit-expense') + '" data-id="' + esc(ev.id) + '" aria-label="Изменить «' + esc(ev.name) + '»" title="Изменить">' + icon('pencil') + '</button>' +
@@ -1247,7 +1305,9 @@
       '<div class="article-split-bar"><span class="m1" style="width:' + split1.toFixed(2) + '%"></span><span class="m2" style="width:' + split2.toFixed(2) + '%"></span></div>' +
       '<div class="split-chips"><span class="split-chip"><i class="dot dot--m1"></i><span class="chip-name">' + esc(displayName(0)) + '</span><b>' + money(entry.share1) + '</b></span><span class="split-chip"><i class="dot dot--m2"></i><span class="chip-name">' + esc(displayName(1)) + '</span><b>' + money(entry.share2) + '</b></span></div>' +
       '</div>' +
-      '<div class="article-meta-row">' + icon('calendar') + '<span>' + formatDayMonthShort(entry.date) + ' · Период ' + periodShortLabel(entry.period) + ' (' + formatPeriodDates(entry.period, calc.year, calc.monthIndex) + ')</span></div>' +
+      '<div class="article-meta-row">' + icon('calendar') + '<span>' + (entry.parts.length > 1
+        ? 'График: ' + entry.parts.map(function (p) { return formatDayMonthShort(p.date) + ' (период ' + periodShortLabel(p.period) + ')'; }).join(', ')
+        : formatDayMonthShort(entry.parts[0].date) + ' · Период ' + periodShortLabel(entry.parts[0].period) + ' (' + formatPeriodDates(entry.parts[0].period, calc.year, calc.monthIndex) + ')') + '</span></div>' +
       '<div class="article-note">' + icon('info') + '<span>Это отдельная статья: сумма вычитается из дохода до расчёта личных денег.</span></div>' +
       '<div class="article-actions">' +
       '<button type="button" class="btn btn-secondary" data-action="edit-savings">' + icon('pencil') + 'Изменить статью</button>' +
@@ -1290,17 +1350,109 @@
       icon: item.icon || (isSavings ? 'piggy' : 'wallet'),
       splitMode: mode,
       lastAmount: Number(item.amount) || 0,
-      lastShare1: Number(item.share1) || 0
+      lastShare1: Number(item.share1) || 0,
+      parts: (item.parts && item.parts.length
+        ? item.parts.map(function (p) { return { day: clamp(Math.round(Number(p.day)) || 15, 1, 31), amount: clampAmount(p.amount) }; })
+        : [{ day: clamp(Math.round(Number(item.dueDay)) || 15, 1, 31), amount: clampAmount(item.amount) }])
     };
     modal = { type: 'expense' };
     renderApp();
   }
 
-  function dayHintHTML(day, calc) {
-    const period = getPeriodForDay(day);
-    const date = getItemDate(calc.year, calc.monthIndex, day);
-    if (period === 1) return 'Попадёт в период 1 · 10–24 ' + MONTHS_GEN[calc.monthIndex] + '.';
-    return 'Попадёт в период 2 · 25 ' + MONTHS_GEN[calc.monthIndex] + ' — 9 ' + MONTHS_GEN[(calc.monthIndex + 1) % 12] + ' · дата платежа ' + date.getDate() + ' ' + MONTHS_GEN[date.getMonth()] + '.';
+  function partsTotalAmount(parts) {
+    return (parts || []).reduce(function (sum, p) { return sum + clampAmount(p.amount); }, 0);
+  }
+
+  function distributePartsEvenly(parts, total) {
+    const n = parts.length;
+    if (!n) return;
+    if (total <= 0) {
+      parts.forEach(function (p) { p.amount = 0; });
+      return;
+    }
+    const base = Math.floor(total / n);
+    let allocated = 0;
+    parts.forEach(function (p, idx) {
+      if (idx === n - 1) p.amount = Math.max(0, total - allocated);
+      else {
+        p.amount = base;
+        allocated += base;
+      }
+    });
+  }
+
+  function scalePartsToTotal(parts, total) {
+    if (!parts.length) return;
+    if (parts.length === 1) { parts[0].amount = Math.max(0, total); return; }
+    const oldSum = partsTotalAmount(parts);
+    if (oldSum <= 0 || total <= 0) { distributePartsEvenly(parts, total); return; }
+    let remaining = Math.max(0, total);
+    const count = parts.length;
+    for (let i = 0; i < count - 1; i++) {
+      const leftParts = count - 1 - i;
+      let val = Math.round(total * parts[i].amount / oldSum);
+      val = Math.min(val, Math.max(0, remaining - leftParts));
+      parts[i].amount = Math.max(0, val);
+      remaining -= parts[i].amount;
+    }
+    parts[count - 1].amount = Math.max(0, remaining);
+  }
+
+  function partDayOptionsHTML(selected) {
+    return Array.from({ length: 31 }, function (_, i) {
+      const d = i + 1;
+      return '<option value="' + d + '"' + (d === selected ? ' selected' : '') + '>' + d + ' число</option>';
+    }).join('');
+  }
+
+  function partsSectionHTML() {
+    const parts = expenseDraft.parts || [];
+    const total = partsTotalAmount(parts);
+    const rows = parts.map(function (part, idx) {
+      const isLast = idx === parts.length - 1;
+      const auto = isLast && parts.length > 1;
+      const pct = total > 0 ? Math.round(part.amount / total * 100) : 0;
+      return '<div class="part-row" data-part-index="' + idx + '">' +
+        '<label class="part-field part-field--day"><span class="part-caption">День платежа</span>' +
+        '<span class="select-wrap"><select class="select part-select" data-part-field="day" data-part-index="' + idx + '" aria-label="День платежа ' + (idx + 1) + '">' + partDayOptionsHTML(part.day) + '</select>' + icon('chevron-down', 'select-chevron') + '</span></label>' +
+        '<label class="part-field part-field--amount"><span class="part-caption">Сумма <span class="part-pct" data-part-pct="' + idx + '">' + pct + '%</span>' + (auto ? '<em class="part-auto-badge">остаток</em>' : '') + '</span>' +
+        '<span class="money-input"><input class="input part-amount-input' + (auto ? ' part-amount-auto' : '') + '" type="text" inputmode="numeric" autocomplete="off" data-part-field="amount" data-part-index="' + idx + '" value="' + fmt(part.amount) + '"' + (auto ? ' readonly tabindex="-1" title="Рассчитывается автоматически как остаток" aria-readonly="true"' : '') + ' aria-label="Сумма платежа ' + (idx + 1) + '"><span class="money-input-suffix">₽</span></span></label>' +
+        (parts.length > 1
+          ? '<button type="button" class="icon-btn part-remove" data-action="remove-part" data-part-index="' + idx + '" aria-label="Удалить платёж ' + (idx + 1) + '" title="Удалить платёж">' + icon('trash') + '</button>'
+          : '<span class="part-remove-placeholder" aria-hidden="true"></span>') +
+        '</div>';
+    }).join('');
+    return '<fieldset class="parts-fieldset"><legend class="field-label">График платежей</legend>' +
+      '<p class="field-hint">Один платёж можно разбить на несколько дат: например, 10-го и 25-го числа. Суммы первых платежей редактируются, последний считается как остаток.</p>' +
+      '<div class="parts-list">' + rows + '</div>' +
+      '<div class="parts-footer"><div class="parts-total">Распределено: <b data-parts-total>' + money(total) + '</b></div>' +
+      '<div class="parts-actions">' +
+      (parts.length > 1 ? '<button type="button" class="chip-btn" data-action="split-even">Поровну</button>' : '') +
+      '<button type="button" class="btn btn-secondary btn-sm parts-add-btn" data-action="add-part"' + (parts.length >= MAX_PARTS ? ' disabled' : '') + '>' + icon('plus') + (parts.length > 1 ? 'Добавить платёж' : 'Разбить на несколько платежей') + '</button>' +
+      '</div></div></fieldset>';
+  }
+
+  function renderPartsSection() {
+    const host = document.getElementById('expenseParts');
+    if (host) host.innerHTML = partsSectionHTML();
+  }
+
+  function updatePartsUI() {
+    if (!expenseDraft) return;
+    const parts = expenseDraft.parts || [];
+    const total = parseExpField('amount');
+    const sum = partsTotalAmount(parts);
+    document.querySelectorAll('.part-row').forEach(function (row) {
+      const idx = Number(row.dataset.partIndex);
+      const part = parts[idx];
+      if (!part) return;
+      const input = row.querySelector('[data-part-field="amount"]');
+      if (input && document.activeElement !== input) input.value = fmt(part.amount);
+      const pctEl = row.querySelector('[data-part-pct]');
+      if (pctEl) pctEl.textContent = (total > 0 ? Math.round(part.amount / total * 100) : 0) + '%';
+    });
+    const totalEl = document.querySelector('[data-parts-total]');
+    if (totalEl) totalEl.textContent = money(sum);
   }
 
   function renderExpenseModal(calc) {
@@ -1309,15 +1461,10 @@
     const amountVal = existing ? fmt(existing.amount) : '';
     const share1Val = existing ? fmt(existing.share1) : '';
     const share2Val = existing ? fmt(existing.amount - existing.share1) : '';
-    const dueDay = existing ? existing.dueDay : 15;
     const title = isSavings ? 'Статья накоплений' : (existing ? 'Статья расходов' : 'Новая статья расходов');
     const subtitle = isSavings
       ? 'Накопления — отдельная статья бюджета'
-      : (existing ? 'Измените сумму, день платежа или распределение' : 'Постоянный ежемесячный платёж');
-    const dayOptions = Array.from({ length: 31 }, function (_, i) {
-      const d = i + 1;
-      return '<option value="' + d + '"' + (d === dueDay ? ' selected' : '') + '>' + d + ' число</option>';
-    }).join('');
+      : (existing ? 'Измените сумму, график платежей или распределение' : 'Постоянный ежемесячный платёж');
     const iconButtons = EXPENSE_ICONS.map(function (ic) {
       const active = expenseDraft.icon === ic;
       return '<button type="button" class="icon-pick' + (active ? ' is-active' : '') + '" data-icon-pick="' + ic + '" aria-label="' + (ICON_TITLES[ic] || ic) + '" aria-pressed="' + (active ? 'true' : 'false') + '" title="' + (ICON_TITLES[ic] || ic) + '">' + icon(ic) + '</button>';
@@ -1351,9 +1498,7 @@
       '<div class="split-preview"><div class="split-preview-bar"><span class="sp-m1"></span><span class="sp-m2"></span></div>' +
       '<div class="split-preview-meta"><span>Вместе: <b data-split-total>' + money(parseMoney(share1Val) + parseMoney(share2Val)) + '</b></span><span>Сумма статьи: <b data-split-amount>' + money(parseMoney(amountVal)) + '</b></span></div></div>' +
       '</fieldset>' +
-      '<label class="field" for="expDay"><span class="field-label">День платежа в месяце</span>' +
-      '<span class="select-wrap"><select class="select" id="expDay" data-exp-field="day">' + dayOptions + '</select>' + icon('chevron-down', 'select-chevron') + '</span>' +
-      '<span class="field-hint" id="expDayHint">' + dayHintHTML(dueDay, calc) + '</span></label>' +
+      '<div id="expenseParts">' + partsSectionHTML() + '</div>' +
       '<p class="form-error" id="expenseFormError" role="alert" hidden></p>' +
       '<div class="modal-actions">' + deleteBtn +
       '<div class="modal-actions-right"><button type="button" class="btn btn-secondary" data-action="close-modal">Отмена</button>' +
@@ -1633,14 +1778,97 @@
     expenseDraft.lastShare1 = s1;
   }
 
+  function recalcPartsForTotal(oldTotal, newTotal) {
+    if (!expenseDraft || !Array.isArray(expenseDraft.parts) || !expenseDraft.parts.length) return;
+    const parts = expenseDraft.parts;
+    if (parts.length === 1) {
+      parts[0].amount = Math.max(0, newTotal);
+      return;
+    }
+    if (oldTotal <= 0) distributePartsEvenly(parts, newTotal);
+    else scalePartsToTotal(parts, newTotal);
+  }
+
+  function handlePartAmountInput(el) {
+    if (!expenseDraft || !Array.isArray(expenseDraft.parts)) return;
+    const idx = Number(el.dataset.partIndex);
+    const parts = expenseDraft.parts;
+    if (!parts[idx] || idx === parts.length - 1) return;
+    hideFormError();
+    const total = parseExpField('amount');
+    const raw = formatMoneyField(el);
+    let others = 0;
+    for (let i = 0; i < parts.length - 1; i++) if (i !== idx) others += parts[i].amount;
+    const maxVal = Math.max(0, total - others - 1);
+    const val = Math.min(raw, maxVal);
+    parts[idx].amount = val;
+    let editableSum = 0;
+    for (let j = 0; j < parts.length - 1; j++) editableSum += parts[j].amount;
+    parts[parts.length - 1].amount = Math.max(0, total - editableSum);
+    if (val !== raw) el.value = fmt(val);
+    updatePartsUI();
+  }
+
+  function addExpensePart() {
+    if (!expenseDraft || !Array.isArray(expenseDraft.parts) || expenseDraft.parts.length >= MAX_PARTS) return;
+    hideFormError();
+    const parts = expenseDraft.parts;
+    const lastDay = parts[parts.length - 1].day;
+    const newDay = lastDay === 10 ? 25 : lastDay === 25 ? 10 : (lastDay <= 15 ? 25 : 15);
+    parts.push({ day: newDay, amount: 0 });
+    distributePartsEvenly(parts, parseExpField('amount'));
+    renderPartsSection();
+    updatePartsUI();
+  }
+
+  function removeExpensePart(index) {
+    if (!expenseDraft || !Array.isArray(expenseDraft.parts) || expenseDraft.parts.length <= 1) return;
+    const parts = expenseDraft.parts;
+    if (!parts[index]) return;
+    hideFormError();
+    const total = parseExpField('amount');
+    parts.splice(index, 1);
+    if (parts.length === 1) parts[0].amount = Math.max(0, total);
+    else scalePartsToTotal(parts, total);
+    renderPartsSection();
+    updatePartsUI();
+  }
+
+  function splitPartsEvenly() {
+    if (!expenseDraft || !Array.isArray(expenseDraft.parts) || expenseDraft.parts.length < 2) return;
+    hideFormError();
+    distributePartsEvenly(expenseDraft.parts, parseExpField('amount'));
+    renderPartsSection();
+    updatePartsUI();
+  }
+
+  function syncPartsFromDOM() {
+    if (!expenseDraft) return;
+    const rows = document.querySelectorAll('.part-row');
+    if (!rows.length) return;
+    const parts = [];
+    rows.forEach(function (row) {
+      const dayEl = row.querySelector('[data-part-field="day"]');
+      const amountEl = row.querySelector('[data-part-field="amount"]');
+      parts.push({
+        day: clamp(parseInt(dayEl ? dayEl.value : '15', 10) || 15, 1, 31),
+        amount: parseMoney(amountEl ? amountEl.value : '')
+      });
+    });
+    if (parts.length) expenseDraft.parts = parts;
+  }
+
   function handleExpenseFieldInput(el) {
     if (!expenseDraft) return;
     hideFormError();
     const field = el.dataset.expField;
     if (field === 'amount') {
+      const oldAmount = expenseDraft.lastAmount || 0;
       const amount = parseMoney(el.value);
+      recalcPartsForTotal(oldAmount, amount);
       recalcSplitFromAmount(amount);
       updateExpenseSplitUI();
+      updatePartsUI();
     } else if (field === 'share1') {
       const amount = parseExpField('amount');
       const s1 = clamp(parseMoney(el.value), 0, amount);
@@ -1686,6 +1914,7 @@
     expenseDraft.lastAmount = amount;
     expenseDraft.lastShare1 = s1;
     updateExpenseSplitUI();
+    updatePartsUI();
   }
 
   function showFormError(message) {
@@ -1703,25 +1932,35 @@
     if (!expenseDraft) return;
     const nameEl = document.getElementById('expName');
     const amountEl = expField('amount');
-    const dayEl = expField('day');
     const name = (nameEl ? nameEl.value : '').trim().slice(0, 40);
     const amount = parseMoney(amountEl ? amountEl.value : '');
     const s1 = parseMoney(expField('share1') ? expField('share1').value : '');
     const s2 = parseMoney(expField('share2') ? expField('share2').value : '');
-    const dueDay = clamp(parseInt(dayEl ? dayEl.value : '15', 10) || 15, 1, 31);
     if (!name) { showFormError('Введите название статьи.'); if (nameEl) nameEl.focus(); return; }
     if (amount <= 0) { showFormError('Укажите сумму статьи больше нуля.'); if (amountEl) amountEl.focus(); return; }
     if (s1 + s2 !== amount) { showFormError('Сумма взносов должна совпадать с суммой статьи.'); return; }
+    syncPartsFromDOM();
+    const parts = (expenseDraft.parts || []).map(function (p) {
+      return { day: clamp(Math.round(Number(p.day)) || 15, 1, 31), amount: clampAmount(p.amount) };
+    });
+    if (!parts.length) { showFormError('Добавьте хотя бы один платёж в графике.'); return; }
+    if (parts.some(function (p) { return p.amount <= 0; })) {
+      showFormError('Каждая часть платежа должна быть больше нуля. Уменьшите другую часть или удалите лишний платёж.');
+      return;
+    }
+    const partsSum = parts.reduce(function (sum, p) { return sum + p.amount; }, 0);
+    if (partsSum !== amount) { showFormError('Сумма платежей по датам должна совпадать с суммой статьи.'); return; }
+    const dueDay = parts[0].day;
     const iconName = expenseDraft.icon || (expenseDraft.kind === 'savings' ? 'piggy' : 'wallet');
     if (expenseDraft.kind === 'savings') {
-      state.savingsItem = { id: 'savings', name: name, amount: amount, share1: s1, dueDay: dueDay, icon: iconName };
+      state.savingsItem = normalizeItem({ id: 'savings', name: name, amount: amount, share1: s1, dueDay: dueDay, icon: iconName, parts: parts }, 'savings');
       showToast('Статья накоплений сохранена');
     } else if (expenseDraft.id) {
       const idx = state.expenses.findIndex(function (e) { return e.id === expenseDraft.id; });
-      if (idx !== -1) state.expenses[idx] = { id: expenseDraft.id, name: name, amount: amount, share1: s1, dueDay: dueDay, icon: iconName };
+      if (idx !== -1) state.expenses[idx] = normalizeItem({ id: expenseDraft.id, name: name, amount: amount, share1: s1, dueDay: dueDay, icon: iconName, parts: parts }, 'expense');
       showToast('Изменения сохранены');
     } else {
-      state.expenses.push({ id: uid('exp'), name: name, amount: amount, share1: s1, dueDay: dueDay, icon: iconName });
+      state.expenses.push(normalizeItem({ id: uid('exp'), name: name, amount: amount, share1: s1, dueDay: dueDay, icon: iconName, parts: parts }, 'expense'));
       showToast('Статья добавлена');
     }
     modal = null;
@@ -1805,11 +2044,15 @@
         return { id: m.id, name: m.name, salary: clampAmount(m.salary), advance: clampAmount(m.advance) };
       }),
       expenses: state.expenses.map(function (it) {
-        return { id: it.id, name: it.name, amount: it.amount, share1: it.share1, dueDay: it.dueDay, icon: it.icon };
+        return {
+          id: it.id, name: it.name, amount: it.amount, share1: it.share1, dueDay: it.dueDay, icon: it.icon,
+          parts: (it.parts || []).map(function (p) { return { day: p.day, amount: p.amount }; })
+        };
       }),
       savingsItem: {
         id: 'savings', name: state.savingsItem.name, amount: state.savingsItem.amount,
-        share1: state.savingsItem.share1, dueDay: state.savingsItem.dueDay, icon: state.savingsItem.icon
+        share1: state.savingsItem.share1, dueDay: state.savingsItem.dueDay, icon: state.savingsItem.icon,
+        parts: (state.savingsItem.parts || []).map(function (p) { return { day: p.day, amount: p.amount }; })
       },
       savings: {
         goalName: state.savings.goalName, initial: state.savings.initial,
@@ -2438,6 +2681,15 @@
       case 'family-join':
         handleFamilyJoin();
         break;
+      case 'add-part':
+        addExpensePart();
+        break;
+      case 'remove-part':
+        removeExpensePart(Number(actionEl.dataset.partIndex));
+        break;
+      case 'split-even':
+        splitPartsEvenly();
+        break;
       case 'close-modal':
         closeModal();
         break;
@@ -2491,7 +2743,7 @@
       deleteExpense(payload);
     } else if (action === 'reset-demo') {
       const ym = state.ui.month || currentYm();
-      state = demoState(ym);
+      state = normalizeState(Object.assign(demoState(ym), { ui: { month: ym } }));
       modal = null;
       expenseDraft = null;
       selectedDayKey = null;
@@ -2500,7 +2752,7 @@
       showToast('Демо-данные загружены');
     } else if (action === 'clear-data') {
       const ym = state.ui.month || currentYm();
-      state = emptyState(ym);
+      state = normalizeState(Object.assign(emptyState(ym), { ui: { month: ym } }));
       modal = null;
       expenseDraft = null;
       selectedDayKey = null;
@@ -2516,6 +2768,10 @@
     if (!el || !el.matches) return;
     if (el.id === 'expName') {
       hideFormError();
+      return;
+    }
+    if (el.dataset.partField === 'amount') {
+      handlePartAmountInput(el);
       return;
     }
     if (el.dataset.expField) {
@@ -2563,9 +2819,14 @@
   document.addEventListener('change', function (e) {
     const el = e.target;
     if (!el || !el.matches) return;
-    if (el.id === 'expDay') {
-      const hint = document.getElementById('expDayHint');
-      if (hint) hint.textContent = dayHintHTML(Number(el.value) || 15, getCycleData(state));
+    if (el.matches('[data-part-field="day"]')) {
+      if (!expenseDraft || !Array.isArray(expenseDraft.parts)) return;
+      const idx = Number(el.dataset.partIndex);
+      const val = clamp(parseInt(el.value, 10) || 15, 1, 31);
+      if (expenseDraft.parts[idx]) {
+        expenseDraft.parts[idx].day = val;
+        hideFormError();
+      }
     } else if (el.id === 'importFile') {
       const file = el.files && el.files[0];
       importDataFromFile(file);
@@ -2622,6 +2883,13 @@
     } else if (el.matches('[data-bind="horizon"]')) {
       const preset = [3, 6, 12, 24].indexOf(state.savings.horizon) !== -1;
       el.value = preset ? '' : String(state.savings.horizon);
+    } else if (el.matches('[data-part-field="amount"]')) {
+      if (!expenseDraft || !Array.isArray(expenseDraft.parts)) return;
+      const idx = Number(el.dataset.partIndex);
+      if (expenseDraft.parts[idx]) {
+        el.value = fmt(expenseDraft.parts[idx].amount);
+        updatePartsUI();
+      }
     } else if (el.matches('[data-exp-field="amount"], [data-exp-field="share1"], [data-exp-field="share2"]')) {
       formatExpenseModalFields();
     }
