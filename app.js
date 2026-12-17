@@ -8,6 +8,23 @@
   const MAX_AMOUNT = 999999999999;
   const NBSP = '\u00A0';
 
+  // Публичная конфигурация Supabase (publishable key можно хранить в клиенте).
+  const CLOUD_CONFIG = {
+    url: 'https://ctdorgcwlntcpwokdnzz.supabase.co',
+    key: 'sb_publishable_Pg5x08Jv79Gh5UpMtE4kwQ_wUblATR2',
+    table: 'budgets'
+  };
+  let cloud = null;
+  if (window.supabase && CLOUD_CONFIG.url && CLOUD_CONFIG.key) {
+    try {
+      cloud = window.supabase.createClient(CLOUD_CONFIG.url, CLOUD_CONFIG.key, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+      });
+    } catch (err) {
+      cloud = null;
+    }
+  }
+
   const MONTHS_NOM = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
   const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
   const MONTHS_TO = ['январю', 'февралю', 'марту', 'апрелю', 'маю', 'июню', 'июлю', 'августу', 'сентябрю', 'октябрю', 'ноябрю', 'декабрю'];
@@ -276,12 +293,27 @@
   let modal = null;
   let expenseDraft = null;
 
-  function saveState() {
+  let cloudUser = null;
+  let cloudLoadedUserId = null;
+  let cloudLoadingUserId = null;
+  let cloudRowReady = false;
+  let lastCloudUpdatedAt = null;
+  let cloudSaveTimer = null;
+  let cloudSyncing = false;
+  let cloudSaveAgain = false;
+  let cloudFetching = false;
+  let cloudUploading = false;
+  let authBusy = false;
+  let lastCloudFocusSync = 0;
+  let cloudStatus = { state: 'signed-out', message: '' };
+
+  function saveState(opts) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (err) {
       showToast('Не удалось сохранить данные в браузере', 'error');
     }
+    if (!(opts && opts.skipCloud)) scheduleCloudSave();
   }
 
   function displayName(index) {
@@ -1339,11 +1371,18 @@
   }
 
   function renderDataModal() {
+    const hasCloud = cloudHasConfig();
+    const signedOut = hasCloud && !cloudUser;
+    const cloudSection = hasCloud ? cloudPanelHTML() : '';
+    const intro = hasCloud
+      ? '<div class="data-divider data-divider--first"><span>Резервная копия</span></div>'
+      : '<div class="data-hero"><span class="data-hero-icon">' + icon('shield') + '</span><div><strong>Всё хранится в вашем браузере</strong><p>План не отправляется на сервер и сохраняется автоматически. Чтобы перенести его на другое устройство, скачайте резервную копию.</p></div></div>';
     return '<div class="modal modal--md" role="dialog" aria-modal="true" aria-labelledby="modalTitle">' +
-      '<div class="modal-head"><div><div class="card-eyebrow">Настройки</div><h2 class="modal-title" id="modalTitle">Данные бюджета</h2><p class="modal-sub">Резервная копия и управление планом</p></div>' +
-      '<button type="button" class="icon-btn modal-close" data-action="close-modal" aria-label="Закрыть" data-autofocus>' + icon('close') + '</button></div>' +
+      '<div class="modal-head"><div><div class="card-eyebrow">Настройки</div><h2 class="modal-title" id="modalTitle">Данные бюджета</h2><p class="modal-sub">' + (hasCloud ? 'Синхронизация, резервная копия и управление планом' : 'Резервная копия и управление планом') + '</p></div>' +
+      '<button type="button" class="icon-btn modal-close" data-action="close-modal" aria-label="Закрыть"' + (signedOut ? '' : ' data-autofocus') + '>' + icon('close') + '</button></div>' +
       '<div class="modal-body">' +
-      '<div class="data-hero"><span class="data-hero-icon">' + icon('shield') + '</span><div><strong>Всё хранится в вашем браузере</strong><p>План не отправляется на сервер и сохраняется автоматически. Чтобы перенести его на другое устройство, скачайте резервную копию.</p></div></div>' +
+      cloudSection +
+      intro +
       '<div class="data-actions">' +
       '<button type="button" class="data-action" data-action="export-data"><span class="data-action-icon">' + icon('download') + '</span><span class="data-action-text"><strong>Скачать резервную копию</strong><small>Файл JSON со всеми доходами, статьями и целями</small></span>' + icon('chevron-right') + '</button>' +
       '<button type="button" class="data-action" data-action="trigger-import"><span class="data-action-icon">' + icon('upload') + '</span><span class="data-action-text"><strong>Загрузить из файла</strong><small>Восстановить план из сохранённой копии</small></span>' + icon('chevron-right') + '</button>' +
@@ -1354,8 +1393,21 @@
       '<button type="button" class="btn btn-secondary btn-block" data-action="ask-reset-demo">' + icon('reset') + 'Загрузить демо-данные</button>' +
       '<button type="button" class="btn btn-danger-soft btn-block" data-action="ask-clear-data">' + icon('trash') + 'Очистить все данные</button>' +
       '</div>' +
-      '<p class="data-footnote">Демо-данные заменят текущий план примером с Анной и Иваном. Очистка удалит все доходы, статьи и цель накоплений.</p>' +
+      '<p class="data-footnote">Демо-данные заменят текущий план примером с Анной и Иваном. Очистка удалит все доходы, статьи и цель накоплений.' + (hasCloud && cloudUser ? ' Если включена синхронизация, изменения также сохранятся в облако.' : '') + '</p>' +
       '</div></div>';
+  }
+
+  function renderCloudClaimModal() {
+    const err = cloudStatus.state === 'error' ? '<div class="cloud-message cloud-message--error" id="cloudClaimError">' + esc(cloudStatus.message) + '</div>' : '';
+    return '<div class="modal modal--sm" role="dialog" aria-modal="true" aria-labelledby="modalTitle">' +
+      '<div class="modal-head"><div><div class="card-eyebrow">Синхронизация</div><h2 class="modal-title" id="modalTitle">Сохранить бюджет в облако?</h2></div>' +
+      '<button type="button" class="icon-btn modal-close" data-action="close-modal" aria-label="Закрыть">' + icon('close') + '</button></div>' +
+      '<div class="modal-body"><div class="confirm-badge confirm-badge--cloud">' + icon('cloud') + '</div>' +
+      '<p class="confirm-text">Вы вошли как <strong>' + esc(cloudUser ? cloudUser.email : '') + '</strong>. В облаке пока нет сохранённого бюджета. Загрузить текущие данные с этого устройства?</p>' +
+      '<p class="cloud-claim-note">Если вы открыли письмо на другом устройстве и хотите загрузить бюджет, созданный ранее, нажмите «Не сейчас» и войдите на том устройстве, где данные уже есть.</p>' +
+      err +
+      '<div class="modal-actions modal-actions--end"><button type="button" class="btn btn-secondary" data-action="close-modal">Не сейчас</button>' +
+      '<button type="button" class="btn btn-primary" data-action="cloud-upload-local" data-autofocus>' + (cloudUploading ? 'Загружаем…' : 'Загрузить в облако') + '</button></div></div></div>';
   }
 
   function renderDayModal(calc, key) {
@@ -1381,6 +1433,7 @@
       case 'expense': html = renderExpenseModal(calc); break;
       case 'confirm': html = renderConfirmModal(); break;
       case 'data': html = renderDataModal(); break;
+      case 'cloud-claim': html = renderCloudClaimModal(); break;
       case 'day': html = renderDayModal(calc, modal.key); break;
       default: html = '';
     }
@@ -1734,6 +1787,416 @@
     reader.readAsText(file);
   }
 
+  // ───────────────────────────── Облачная синхронизация ─────────────────────────────
+
+  function cloudHasConfig() { return !!(cloud && CLOUD_CONFIG.url && CLOUD_CONFIG.key); }
+
+  function getAppUrl() {
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return undefined;
+    return location.origin + location.pathname.replace(/index\.html$/i, '');
+  }
+
+  function budgetSnapshot() {
+    return {
+      version: 2,
+      members: state.members.map(function (m) {
+        return { id: m.id, name: m.name, salary: clampAmount(m.salary), advance: clampAmount(m.advance) };
+      }),
+      expenses: state.expenses.map(function (it) {
+        return { id: it.id, name: it.name, amount: it.amount, share1: it.share1, dueDay: it.dueDay, icon: it.icon };
+      }),
+      savingsItem: {
+        id: 'savings', name: state.savingsItem.name, amount: state.savingsItem.amount,
+        share1: state.savingsItem.share1, dueDay: state.savingsItem.dueDay, icon: state.savingsItem.icon
+      },
+      savings: {
+        goalName: state.savings.goalName, initial: state.savings.initial,
+        target: state.savings.target, horizon: state.savings.horizon
+      }
+    };
+  }
+
+  function cloudTimeLabel(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return ' · ' + d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function translateCloudError(error) {
+    const msg = (error && (error.message || error.error_description || error.msg)) || '';
+    const low = msg.toLowerCase();
+    if (low.indexOf('invalid login credentials') !== -1) return 'Неверный e-mail или пароль.';
+    if (low.indexOf('email not confirmed') !== -1) return 'Почта ещё не подтверждена. Перейдите по ссылке из письма, затем войдите.';
+    if (low.indexOf('user already registered') !== -1 || low.indexOf('already been registered') !== -1) return 'Аккаунт с таким e-mail уже существует. Нажмите «Войти».';
+    if (low.indexOf('password') !== -1 && (low.indexOf('6') !== -1 || low.indexOf('least') !== -1 || low.indexOf('short') !== -1)) return 'Пароль должен содержать минимум 6 символов.';
+    if (low.indexOf('invalid email') !== -1 || low.indexOf('unable to validate email') !== -1) return 'Проверьте правильность e-mail.';
+    if (low.indexOf('rate limit') !== -1 || low.indexOf('too many') !== -1) return 'Слишком много попыток. Попробуйте чуть позже.';
+    if (low.indexOf('failed to fetch') !== -1 || low.indexOf('network') !== -1) return 'Нет связи с облаком. Проверьте интернет и попробуйте снова.';
+    return msg || 'Не удалось выполнить действие. Попробуйте ещё раз.';
+  }
+
+  function cloudStatusLineHTML() {
+    return '<div class="cloud-status cloud-status--' + (cloudStatus.state || 'signed-out') + '" id="cloudSyncStatus"><span class="cloud-dot"></span><span>' + esc(cloudStatus.message || '') + '</span></div>';
+  }
+
+  function updateCloudUI() {
+    const el = document.getElementById('cloudSyncStatus');
+    if (!el) return;
+    el.className = 'cloud-status cloud-status--' + (cloudStatus.state || 'signed-out');
+    const text = el.querySelector('span:last-child');
+    if (text) text.textContent = cloudStatus.message || '';
+  }
+
+  function cloudPanelHTML() {
+    if (!cloudHasConfig()) return '';
+    if (cloudUser && cloudLoadedUserId === cloudUser.id) {
+      const actionBtn = cloudRowReady
+        ? '<button type="button" class="btn btn-secondary btn-sm" data-action="cloud-save-now">' + icon('reset') + 'Сохранить в облако</button>'
+        : '<button type="button" class="btn btn-primary btn-sm" data-action="cloud-upload-local">' + icon('upload') + 'Загрузить бюджет в облако</button>';
+      const note = cloudRowReady
+        ? 'Изменения сохраняются в облако автоматически. На другом устройстве войдите в этот же аккаунт — бюджет загрузится сам.'
+        : 'В облаке пока нет данных для этого аккаунта. Загрузите текущий бюджет, чтобы открывать его на других устройствах.';
+      return '<div class="cloud-card">' +
+        '<div class="cloud-head"><span class="cloud-icon">' + icon('cloud') + '</span><div class="cloud-head-main"><strong>' + esc(cloudUser.email || 'Аккаунт') + '</strong>' + cloudStatusLineHTML() + '</div></div>' +
+        '<div class="cloud-actions">' + actionBtn +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="cloud-signout">' + icon('log-out') + 'Выйти</button></div>' +
+        '<p class="cloud-note">' + note + '</p></div>';
+    }
+    if (cloudUser) {
+      const retryBtn = cloudStatus.state === 'error'
+        ? '<button type="button" class="btn btn-secondary btn-sm" data-action="cloud-retry-load">' + icon('reset') + 'Повторить</button>'
+        : '';
+      return '<div class="cloud-card">' +
+        '<div class="cloud-head"><span class="cloud-icon">' + icon('cloud') + '</span><div class="cloud-head-main"><strong>' + esc(cloudUser.email || 'Аккаунт') + '</strong>' + cloudStatusLineHTML() + '</div></div>' +
+        '<div class="cloud-actions">' + retryBtn +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="cloud-signout">' + icon('log-out') + 'Выйти</button></div></div>';
+    }
+    return '<div class="cloud-card">' +
+      '<div class="cloud-head"><span class="cloud-icon">' + icon('cloud') + '</span><div class="cloud-head-main"><strong>Синхронизация между устройствами</strong>' +
+      '<p>Войдите в один аккаунт на телефоне и компьютере — бюджет будет сохраняться в облаке автоматически.</p></div></div>' +
+      '<form id="cloudAuthForm" class="cloud-form" novalidate>' +
+      '<label class="field" for="authEmail"><span class="field-label">E-mail</span><input class="input" id="authEmail" type="email" autocomplete="email" placeholder="you@example.com" data-autofocus></label>' +
+      '<label class="field" for="authPassword"><span class="field-label">Пароль</span><input class="input" id="authPassword" type="password" autocomplete="current-password" placeholder="Минимум 6 символов"></label>' +
+      '<div class="cloud-auth-actions"><button type="button" class="btn btn-primary" data-action="cloud-signin">Войти</button>' +
+      '<button type="button" class="btn btn-secondary" data-action="cloud-signup">Создать аккаунт</button></div>' +
+      '<p class="cloud-message" id="authNotice" role="status" hidden></p>' +
+      '<p class="cloud-note">При создании аккаунта придёт письмо для подтверждения почты. Откройте ссылку из письма в этом же браузере, затем войдите.</p>' +
+      '</form></div>';
+  }
+
+  function showAuthNotice(text, tone) {
+    const el = document.getElementById('authNotice');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'cloud-message cloud-message--' + (tone || 'info');
+    el.hidden = false;
+  }
+
+  function setAuthBusy(busy) {
+    authBusy = busy;
+    document.querySelectorAll('[data-action="cloud-signin"], [data-action="cloud-signup"]').forEach(function (btn) {
+      btn.disabled = busy;
+    });
+  }
+
+  function readAuthForm() {
+    const emailEl = document.getElementById('authEmail');
+    const passEl = document.getElementById('authPassword');
+    const email = emailEl ? emailEl.value.trim() : '';
+    const password = passEl ? passEl.value : '';
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showAuthNotice('Введите корректный e-mail.', 'error');
+      if (emailEl) emailEl.focus();
+      return null;
+    }
+    if (!password || password.length < 6) {
+      showAuthNotice('Пароль должен содержать минимум 6 символов.', 'error');
+      if (passEl) passEl.focus();
+      return null;
+    }
+    return { email: email, password: password };
+  }
+
+  async function handleCloudSignIn() {
+    if (!cloud || authBusy) return;
+    const creds = readAuthForm();
+    if (!creds) return;
+    setAuthBusy(true);
+    showAuthNotice('Входим…', 'info');
+    try {
+      const result = await cloud.auth.signInWithPassword(creds);
+      if (result.error) {
+        setAuthBusy(false);
+        showAuthNotice(translateCloudError(result.error), 'error');
+      }
+    } catch (err) {
+      setAuthBusy(false);
+      showAuthNotice(translateCloudError(err), 'error');
+    }
+  }
+
+  async function handleCloudSignUp() {
+    if (!cloud || authBusy) return;
+    const creds = readAuthForm();
+    if (!creds) return;
+    setAuthBusy(true);
+    showAuthNotice('Создаём аккаунт…', 'info');
+    try {
+      const options = {};
+      const appUrl = getAppUrl();
+      if (appUrl) options.emailRedirectTo = appUrl;
+      const result = await cloud.auth.signUp({ email: creds.email, password: creds.password, options: options });
+      if (result.error) {
+        setAuthBusy(false);
+        showAuthNotice(translateCloudError(result.error), 'error');
+        return;
+      }
+      if (result.data && result.data.session) {
+        // Вход произойдёт автоматически через onAuthStateChange.
+        return;
+      }
+      setAuthBusy(false);
+      showAuthNotice('Аккаунт создан. Мы отправили письмо на ' + creds.email + '. Подтвердите почту по ссылке из письма, затем нажмите «Войти».', 'success');
+    } catch (err) {
+      setAuthBusy(false);
+      showAuthNotice(translateCloudError(err), 'error');
+    }
+  }
+
+  async function handleCloudSignOut() {
+    if (!cloud) return;
+    if (cloudUser && cloudRowReady && cloudLoadedUserId === cloudUser.id) {
+      clearTimeout(cloudSaveTimer);
+      cloudSaveTimer = null;
+      await saveCloudBudget();
+    }
+    try {
+      const result = await cloud.auth.signOut();
+      if (result.error) showToast(translateCloudError(result.error), 'error');
+    } catch (err) {
+      showToast(translateCloudError(err), 'error');
+    }
+  }
+
+  function scheduleCloudSave() {
+    if (!cloud || !cloudUser || !cloudRowReady || cloudLoadedUserId !== cloudUser.id) return;
+    clearTimeout(cloudSaveTimer);
+    cloudStatus = { state: 'pending', message: 'Сохраняем изменения в облако…' };
+    updateCloudUI();
+    cloudSaveTimer = setTimeout(function () {
+      cloudSaveTimer = null;
+      saveCloudBudget();
+    }, 750);
+  }
+
+  async function saveCloudBudget(force) {
+    if (!cloud || !cloudUser || cloudLoadedUserId !== cloudUser.id) return false;
+    if (!cloudRowReady && !force) return false;
+    if (cloudSyncing) { cloudSaveAgain = true; return false; }
+    cloudSyncing = true;
+    const userId = cloudUser.id;
+    const snapshot = budgetSnapshot();
+    const nowIso = new Date().toISOString();
+    const wasError = cloudStatus.state === 'error';
+    cloudStatus = { state: 'saving', message: 'Сохраняем в облако…' };
+    updateCloudUI();
+    let ok = false;
+    try {
+      const result = await cloud.from(CLOUD_CONFIG.table).upsert(
+        { user_id: userId, data: snapshot, updated_at: nowIso },
+        { onConflict: 'user_id' }
+      ).select('updated_at');
+      if (result.error) throw result.error;
+      const savedRow = Array.isArray(result.data) ? result.data[0] : result.data;
+      lastCloudUpdatedAt = (savedRow && savedRow.updated_at) || nowIso;
+      cloudRowReady = true;
+      cloudStatus = { state: 'synced', message: 'Сохранено в облако' + cloudTimeLabel(lastCloudUpdatedAt) };
+      updateCloudUI();
+      ok = true;
+    } catch (err) {
+      let msg = translateCloudError(err);
+      if (msg.indexOf('Нет связи') === 0) msg = 'Нет связи с облаком — изменения сохранены на устройстве';
+      else msg = 'Не удалось сохранить в облако. ' + msg;
+      cloudStatus = { state: 'error', message: msg };
+      updateCloudUI();
+      if (!wasError) showToast('Не удалось сохранить данные в облако', 'error');
+    } finally {
+      cloudSyncing = false;
+      if (cloudSaveAgain) {
+        cloudSaveAgain = false;
+        if (cloudUser && cloudRowReady && cloudLoadedUserId === cloudUser.id) {
+          cloudSaveTimer = setTimeout(function () { cloudSaveTimer = null; saveCloudBudget(); }, 300);
+        }
+      }
+    }
+    return ok;
+  }
+
+  async function uploadLocalToCloud() {
+    if (!cloud || !cloudUser || cloudUploading) return;
+    cloudUploading = true;
+    const ok = await saveCloudBudget(true);
+    cloudUploading = false;
+    if (ok) {
+      if (modal && modal.type === 'cloud-claim') modal = null;
+      renderApp();
+      showToast('Бюджет сохранён в облако');
+    } else {
+      renderApp();
+    }
+  }
+
+  async function loadCloudBudget(userId) {
+    if (!cloud || !cloudUser || cloudUser.id !== userId) return;
+    cloudLoadingUserId = userId;
+    cloudLoadedUserId = null;
+    cloudRowReady = false;
+    cloudStatus = { state: 'loading', message: 'Загружаем данные из облака…' };
+    updateCloudUI();
+    try {
+      const result = await cloud.from(CLOUD_CONFIG.table)
+        .select('data, updated_at')
+        .eq('user_id', userId)
+        .limit(1);
+      if (result.error) throw result.error;
+      const cloudRow = Array.isArray(result.data) ? result.data[0] : result.data;
+      cloudLoadingUserId = null;
+      if (!cloudUser || cloudUser.id !== userId) return;
+      cloudLoadedUserId = userId;
+      if (cloudRow && cloudRow.data) {
+        const preservedMonth = state.ui && state.ui.month ? state.ui.month : currentYm();
+        const next = normalizeState(cloudRow.data);
+        next.ui = { month: preservedMonth };
+        state = next;
+        selectedDayKey = null;
+        saveState({ skipCloud: true });
+        lastCloudUpdatedAt = cloudRow.updated_at || null;
+        cloudRowReady = true;
+        cloudStatus = { state: 'synced', message: 'Данные загружены из облака' + cloudTimeLabel(lastCloudUpdatedAt) };
+        renderApp();
+        showToast('Бюджет загружен из облака');
+      } else {
+        cloudRowReady = false;
+        lastCloudUpdatedAt = null;
+        cloudStatus = { state: 'empty', message: 'В облаке пока нет данных' };
+        modal = { type: 'cloud-claim' };
+        renderApp();
+      }
+    } catch (err) {
+      cloudLoadingUserId = null;
+      cloudLoadedUserId = null;
+      cloudRowReady = false;
+      cloudStatus = { state: 'error', message: 'Не удалось загрузить данные из облака. ' + translateCloudError(err) };
+      renderApp();
+      showToast('Не удалось загрузить данные из облака', 'error');
+    }
+  }
+
+  function onCloudSignedIn(session) {
+    if (!cloud || !session || !session.user) return;
+    const user = session.user;
+    const email = user.email || '';
+    if (cloudUser && cloudUser.id === user.id) {
+      if (email) cloudUser.email = email;
+      if (cloudLoadedUserId === user.id || cloudLoadingUserId === user.id) {
+        updateCloudUI();
+        return;
+      }
+    }
+    cloudUser = { id: user.id, email: email };
+    cloudLoadedUserId = null;
+    cloudLoadingUserId = null;
+    cloudRowReady = false;
+    lastCloudUpdatedAt = null;
+    authBusy = false;
+    clearTimeout(cloudSaveTimer);
+    cloudSaveTimer = null;
+    cloudStatus = { state: 'loading', message: 'Загружаем данные из облака…' };
+    if (modal && modal.type === 'data') renderApp();
+    loadCloudBudget(user.id);
+  }
+
+  function onCloudSignedOut(silent) {
+    const hadUser = !!cloudUser;
+    clearTimeout(cloudSaveTimer);
+    cloudSaveTimer = null;
+    cloudUser = null;
+    cloudLoadedUserId = null;
+    cloudLoadingUserId = null;
+    cloudRowReady = false;
+    lastCloudUpdatedAt = null;
+    cloudSyncing = false;
+    cloudSaveAgain = false;
+    cloudFetching = false;
+    cloudUploading = false;
+    authBusy = false;
+    cloudStatus = { state: 'signed-out', message: '' };
+    if (hadUser && !silent) showToast('Вы вышли из аккаунта');
+    if (modal && (modal.type === 'data' || modal.type === 'cloud-claim')) {
+      if (modal.type === 'cloud-claim') modal = null;
+      renderApp();
+    }
+  }
+
+  function handleAuthEvent(event, session) {
+    if (!cloud) return;
+    if (event === 'SIGNED_OUT') {
+      onCloudSignedOut();
+      return;
+    }
+    if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') {
+      if (session && session.user) onCloudSignedIn(session);
+      else if (event === 'INITIAL_SESSION') onCloudSignedOut(true);
+    }
+  }
+
+  async function refreshCloudIfNewer() {
+    if (!cloud || !cloudUser || !cloudRowReady || cloudLoadedUserId !== cloudUser.id) return;
+    if (modal || cloudSyncing || cloudFetching || cloudSaveTimer) return;
+    const active = document.activeElement;
+    if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
+    cloudFetching = true;
+    try {
+      const result = await cloud.from(CLOUD_CONFIG.table)
+        .select('data, updated_at')
+        .eq('user_id', cloudUser.id)
+        .limit(1);
+      if (result.error) throw result.error;
+      const cloudRow = Array.isArray(result.data) ? result.data[0] : result.data;
+      if (!cloudUser || !cloudRowReady) return;
+      if (cloudRow && cloudRow.data) {
+        const remoteTs = Date.parse(cloudRow.updated_at || '') || 0;
+        const localTs = Date.parse(lastCloudUpdatedAt || '') || 0;
+        if (remoteTs > localTs) {
+          const preservedMonth = state.ui && state.ui.month ? state.ui.month : currentYm();
+          const next = normalizeState(cloudRow.data);
+          next.ui = { month: preservedMonth };
+          state = next;
+          selectedDayKey = null;
+          saveState({ skipCloud: true });
+          lastCloudUpdatedAt = cloudRow.updated_at || null;
+          cloudStatus = { state: 'synced', message: 'Обновлено из облака' + cloudTimeLabel(lastCloudUpdatedAt) };
+          renderApp();
+          showToast('Бюджет обновлён из облака');
+        }
+      }
+    } catch (err) {
+      // Фоновое обновление не должно мешать работе приложения.
+    } finally {
+      cloudFetching = false;
+    }
+  }
+
+  function maybeRefreshFromCloud() {
+    if (!cloud || !cloudUser || !cloudRowReady) return;
+    if (document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastCloudFocusSync < 8000) return;
+    lastCloudFocusSync = now;
+    refreshCloudIfNewer();
+  }
+
   // ───────────────────────────── Уведомления ─────────────────────────────
 
   function showToast(message, tone) {
@@ -1827,6 +2290,28 @@
         expenseDraft = null;
         modal = { type: 'data' };
         renderApp();
+        break;
+      case 'cloud-signin':
+        handleCloudSignIn();
+        break;
+      case 'cloud-signup':
+        handleCloudSignUp();
+        break;
+      case 'cloud-signout':
+        handleCloudSignOut();
+        break;
+      case 'cloud-save-now':
+        saveCloudBudget();
+        break;
+      case 'cloud-upload-local':
+        uploadLocalToCloud();
+        break;
+      case 'cloud-retry-load':
+        if (cloudUser) {
+          cloudStatus = { state: 'loading', message: 'Загружаем данные из облака…' };
+          renderApp();
+          loadCloudBudget(cloudUser.id);
+        }
         break;
       case 'close-modal':
         closeModal();
@@ -2021,6 +2506,9 @@
     if (e.target && e.target.id === 'expenseForm') {
       e.preventDefault();
       submitExpenseForm();
+    } else if (e.target && e.target.id === 'cloudAuthForm') {
+      e.preventDefault();
+      handleCloudSignIn();
     }
   });
 
@@ -2061,6 +2549,18 @@
       renderApp();
     } catch (err) { /* noop */ }
   });
+
+  window.addEventListener('focus', maybeRefreshFromCloud);
+  document.addEventListener('visibilitychange', maybeRefreshFromCloud);
+  window.addEventListener('online', function () {
+    if (cloud && cloudUser && cloudRowReady) saveCloudBudget();
+  });
+
+  if (cloud) {
+    cloud.auth.onAuthStateChange(function (event, session) {
+      setTimeout(function () { handleAuthEvent(event, session); }, 0);
+    });
+  }
 
   renderApp({ scrollTop: true });
 })();
