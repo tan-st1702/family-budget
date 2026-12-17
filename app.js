@@ -294,6 +294,7 @@
   let expenseDraft = null;
 
   let cloudUser = null;
+  let cloudFamily = null;
   let cloudLoadedUserId = null;
   let cloudLoadingUserId = null;
   let cloudRowReady = false;
@@ -304,6 +305,7 @@
   let cloudFetching = false;
   let cloudUploading = false;
   let authBusy = false;
+  let familyBusy = false;
   let lastCloudFocusSync = 0;
   let cloudStatus = { state: 'signed-out', message: '' };
 
@@ -1848,6 +1850,34 @@
     if (text) text.textContent = cloudStatus.message || '';
   }
 
+  function familyPanelHTML() {
+    if (!cloudFamily || !cloudFamily.id) return '';
+    const members = Array.isArray(cloudFamily.members) ? cloudFamily.members : [];
+    const memberRows = members.map(function (m) {
+      const isOwner = m.role === 'owner';
+      const isMe = cloudUser && m.user_id === cloudUser.id;
+      const email = m.email || 'Участник';
+      const shortName = email.split('@')[0];
+      return '<div class="family-member">' +
+        '<span class="family-member-avatar">' + esc(initials(shortName)) + '</span>' +
+        '<span class="family-member-email">' + esc(email) + (isMe ? ' <small>это вы</small>' : '') + '</span>' +
+        (isOwner ? '<span class="mini-tag mini-tag--gold">владелец</span>' : '') +
+        '</div>';
+    }).join('');
+    return '<div class="family-block">' +
+      '<div class="family-head"><span class="family-icon">' + icon('users') + '</span><div><strong>Семья</strong><p>Все участники семьи видят один и тот же бюджет и могут его менять.</p></div></div>' +
+      '<div class="family-code-row"><div class="family-code-main"><span class="field-label">Код приглашения</span><div class="family-code" id="familyInviteCode">' + esc(cloudFamily.invite_code) + '</div></div>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-action="family-copy-code">' + icon('copy') + 'Скопировать</button></div>' +
+      '<div class="family-members"><div class="field-label">Участники <span class="family-count">' + members.length + '</span></div>' + memberRows + '</div>' +
+      '<form id="familyJoinForm" class="family-join-form" novalidate>' +
+      '<label class="field" for="familyCodeInput"><span class="field-label">Войти в другую семью по коду</span>' +
+      '<input class="input family-code-input" id="familyCodeInput" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="Например, A1B2C3D4"></label>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-action="family-join">Присоединиться</button></form>' +
+      '<p class="family-note">Передайте код второму участнику — он введёт его в своём аккаунте и увидит этот же бюджет. Если у аккаунта уже был свой облачный бюджет, при присоединении он заменится общим.</p>' +
+      '<p class="cloud-message family-message" id="familyNotice" role="status" hidden></p>' +
+      '</div>';
+  }
+
   function cloudPanelHTML() {
     if (!cloudHasConfig()) return '';
     if (cloudUser && cloudLoadedUserId === cloudUser.id) {
@@ -1855,13 +1885,14 @@
         ? '<button type="button" class="btn btn-secondary btn-sm" data-action="cloud-save-now">' + icon('reset') + 'Сохранить в облако</button>'
         : '<button type="button" class="btn btn-primary btn-sm" data-action="cloud-upload-local">' + icon('upload') + 'Загрузить бюджет в облако</button>';
       const note = cloudRowReady
-        ? 'Изменения сохраняются в облако автоматически. На другом устройстве войдите в этот же аккаунт — бюджет загрузится сам.'
-        : 'В облаке пока нет данных для этого аккаунта. Загрузите текущий бюджет, чтобы открывать его на других устройствах.';
+        ? 'Изменения сохраняются в облако автоматически. На другом устройстве войдите в этот же аккаунт или присоединитесь к семье по коду — бюджет загрузится сам.'
+        : 'В облаке пока нет данных для этой семьи. Загрузите текущий бюджет, чтобы открывать его на других устройствах.';
       return '<div class="cloud-card">' +
         '<div class="cloud-head"><span class="cloud-icon">' + icon('cloud') + '</span><div class="cloud-head-main"><strong>' + esc(cloudUser.email || 'Аккаунт') + '</strong>' + cloudStatusLineHTML() + '</div></div>' +
         '<div class="cloud-actions">' + actionBtn +
         '<button type="button" class="btn btn-ghost btn-sm" data-action="cloud-signout">' + icon('log-out') + 'Выйти</button></div>' +
-        '<p class="cloud-note">' + note + '</p></div>';
+        '<p class="cloud-note">' + note + '</p>' +
+        familyPanelHTML() + '</div>';
     }
     if (cloudUser) {
       const retryBtn = cloudStatus.state === 'error'
@@ -1874,7 +1905,7 @@
     }
     return '<div class="cloud-card">' +
       '<div class="cloud-head"><span class="cloud-icon">' + icon('cloud') + '</span><div class="cloud-head-main"><strong>Синхронизация между устройствами</strong>' +
-      '<p>Войдите в один аккаунт на телефоне и компьютере — бюджет будет сохраняться в облаке автоматически.</p></div></div>' +
+      '<p>Войдите в один аккаунт на телефоне и компьютере — бюджет будет сохраняться в облаке автоматически. А чтобы один бюджет был доступен с разных аккаунтов, создайте семью и пригласите второго участника по коду.</p></div></div>' +
       '<form id="cloudAuthForm" class="cloud-form" novalidate>' +
       '<label class="field" for="authEmail"><span class="field-label">E-mail</span><input class="input" id="authEmail" type="email" autocomplete="email" placeholder="you@example.com" data-autofocus></label>' +
       '<label class="field" for="authPassword"><span class="field-label">Пароль</span><input class="input" id="authPassword" type="password" autocomplete="current-password" placeholder="Минимум 6 символов"></label>' +
@@ -1883,6 +1914,77 @@
       '<p class="cloud-message" id="authNotice" role="status" hidden></p>' +
       '<p class="cloud-note">При создании аккаунта придёт письмо для подтверждения почты. Откройте ссылку из письма в этом же браузере, затем войдите.</p>' +
       '</form></div>';
+  }
+
+  function showFamilyNotice(text, tone) {
+    const el = document.getElementById('familyNotice');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'cloud-message family-message cloud-message--' + (tone || 'info');
+    el.hidden = false;
+  }
+
+  async function copyFamilyCode() {
+    if (!cloudFamily || !cloudFamily.invite_code) return;
+    const code = cloudFamily.invite_code;
+    let copied = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(code);
+        copied = true;
+      }
+    } catch (err) {
+      copied = false;
+    }
+    if (!copied) {
+      const ta = document.createElement('textarea');
+      ta.value = code;
+      ta.setAttribute('readonly', 'readonly');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { copied = document.execCommand('copy'); } catch (err2) { copied = false; }
+      ta.remove();
+    }
+    if (copied) showToast('Код приглашения скопирован: ' + code);
+    else showToast('Не удалось скопировать автоматически. Код: ' + code, 'error');
+  }
+
+  async function handleFamilyJoin() {
+    if (!cloud || !cloudUser || !cloudFamily || familyBusy) return;
+    const input = document.getElementById('familyCodeInput');
+    const code = input ? input.value.trim().toUpperCase().replace(/\s+/g, '') : '';
+    if (!code) {
+      showFamilyNotice('Введите код приглашения.', 'error');
+      if (input) input.focus();
+      return;
+    }
+    familyBusy = true;
+    const btn = document.querySelector('[data-action="family-join"]');
+    if (btn) btn.disabled = true;
+    showFamilyNotice('Присоединяемся к семье…', 'info');
+    try {
+      const result = await cloud.rpc('join_family_by_code', { p_code: code });
+      if (result.error) throw result.error;
+      clearTimeout(cloudSaveTimer);
+      cloudSaveTimer = null;
+      cloudStatus = { state: 'loading', message: 'Загружаем общий бюджет…' };
+      familyBusy = false;
+      const ok = await startCloudSession(cloudUser.id);
+      if (ok) {
+        const status = result.data && result.data.status;
+        showToast(status === 'already_member' ? 'Вы уже состоите в этой семье' : 'Вы присоединились к семье');
+      }
+    } catch (err) {
+      familyBusy = false;
+      const btn2 = document.querySelector('[data-action="family-join"]');
+      if (btn2) btn2.disabled = false;
+      let msg = (err && (err.message || err.details)) || 'Не удалось присоединиться к семье';
+      if (msg.indexOf('Код приглашения не найден') !== -1) msg = 'Код приглашения не найден. Проверьте код и попробуйте снова.';
+      else if (msg.indexOf('уже состоите в семье') !== -1) msg = 'Вы уже состоите в семье с другими участниками. Выйти из неё пока нельзя.';
+      showFamilyNotice(msg, 'error');
+    }
   }
 
   function showAuthNotice(text, tone) {
@@ -1966,7 +2068,7 @@
 
   async function handleCloudSignOut() {
     if (!cloud) return;
-    if (cloudUser && cloudRowReady && cloudLoadedUserId === cloudUser.id) {
+    if (cloudUser && cloudFamily && cloudRowReady && cloudLoadedUserId === cloudUser.id) {
       clearTimeout(cloudSaveTimer);
       cloudSaveTimer = null;
       await saveCloudBudget();
@@ -1980,7 +2082,7 @@
   }
 
   function scheduleCloudSave() {
-    if (!cloud || !cloudUser || !cloudRowReady || cloudLoadedUserId !== cloudUser.id) return;
+    if (!cloud || !cloudUser || !cloudFamily || !cloudRowReady || cloudLoadedUserId !== cloudUser.id) return;
     clearTimeout(cloudSaveTimer);
     cloudStatus = { state: 'pending', message: 'Сохраняем изменения в облако…' };
     updateCloudUI();
@@ -1991,11 +2093,11 @@
   }
 
   async function saveCloudBudget(force) {
-    if (!cloud || !cloudUser || cloudLoadedUserId !== cloudUser.id) return false;
+    if (!cloud || !cloudUser || !cloudFamily || cloudLoadedUserId !== cloudUser.id) return false;
     if (!cloudRowReady && !force) return false;
     if (cloudSyncing) { cloudSaveAgain = true; return false; }
     cloudSyncing = true;
-    const userId = cloudUser.id;
+    const familyId = cloudFamily.id;
     const snapshot = budgetSnapshot();
     const nowIso = new Date().toISOString();
     const wasError = cloudStatus.state === 'error';
@@ -2004,8 +2106,8 @@
     let ok = false;
     try {
       const result = await cloud.from(CLOUD_CONFIG.table).upsert(
-        { user_id: userId, data: snapshot, updated_at: nowIso },
-        { onConflict: 'user_id' }
+        { family_id: familyId, data: snapshot, updated_at: nowIso },
+        { onConflict: 'family_id' }
       ).select('updated_at');
       if (result.error) throw result.error;
       const savedRow = Array.isArray(result.data) ? result.data[0] : result.data;
@@ -2025,7 +2127,7 @@
       cloudSyncing = false;
       if (cloudSaveAgain) {
         cloudSaveAgain = false;
-        if (cloudUser && cloudRowReady && cloudLoadedUserId === cloudUser.id) {
+        if (cloudUser && cloudFamily && cloudRowReady && cloudLoadedUserId === cloudUser.id) {
           cloudSaveTimer = setTimeout(function () { cloudSaveTimer = null; saveCloudBudget(); }, 300);
         }
       }
@@ -2047,23 +2149,30 @@
     }
   }
 
-  async function loadCloudBudget(userId) {
-    if (!cloud || !cloudUser || cloudUser.id !== userId) return;
+  async function startCloudSession(userId) {
+    if (!cloud || !cloudUser || cloudUser.id !== userId) return false;
     cloudLoadingUserId = userId;
     cloudLoadedUserId = null;
+    cloudFamily = null;
     cloudRowReady = false;
-    cloudStatus = { state: 'loading', message: 'Загружаем данные из облака…' };
+    cloudStatus = { state: 'loading', message: 'Загружаем семью и бюджет…' };
     updateCloudUI();
     try {
+      const familyResult = await cloud.rpc('family_state');
+      if (familyResult.error) throw familyResult.error;
+      const family = familyResult.data;
+      if (!family || !family.id) throw new Error('Не удалось определить семью');
+      cloudFamily = family;
       const result = await cloud.from(CLOUD_CONFIG.table)
         .select('data, updated_at')
-        .eq('user_id', userId)
+        .eq('family_id', family.id)
         .limit(1);
       if (result.error) throw result.error;
       const cloudRow = Array.isArray(result.data) ? result.data[0] : result.data;
       cloudLoadingUserId = null;
-      if (!cloudUser || cloudUser.id !== userId) return;
+      if (!cloudUser || cloudUser.id !== userId) return false;
       cloudLoadedUserId = userId;
+      familyBusy = false;
       if (cloudRow && cloudRow.data) {
         const preservedMonth = state.ui && state.ui.month ? state.ui.month : currentYm();
         const next = normalizeState(cloudRow.data);
@@ -2074,6 +2183,7 @@
         lastCloudUpdatedAt = cloudRow.updated_at || null;
         cloudRowReady = true;
         cloudStatus = { state: 'synced', message: 'Данные загружены из облака' + cloudTimeLabel(lastCloudUpdatedAt) };
+        if (modal && modal.type === 'cloud-claim') modal = null;
         renderApp();
         showToast('Бюджет загружен из облака');
       } else {
@@ -2083,13 +2193,17 @@
         modal = { type: 'cloud-claim' };
         renderApp();
       }
+      return true;
     } catch (err) {
       cloudLoadingUserId = null;
       cloudLoadedUserId = null;
       cloudRowReady = false;
+      cloudFamily = null;
+      familyBusy = false;
       cloudStatus = { state: 'error', message: 'Не удалось загрузить данные из облака. ' + translateCloudError(err) };
       renderApp();
       showToast('Не удалось загрузить данные из облака', 'error');
+      return false;
     }
   }
 
@@ -2105,16 +2219,18 @@
       }
     }
     cloudUser = { id: user.id, email: email };
+    cloudFamily = null;
     cloudLoadedUserId = null;
     cloudLoadingUserId = null;
     cloudRowReady = false;
     lastCloudUpdatedAt = null;
     authBusy = false;
+    familyBusy = false;
     clearTimeout(cloudSaveTimer);
     cloudSaveTimer = null;
-    cloudStatus = { state: 'loading', message: 'Загружаем данные из облака…' };
+    cloudStatus = { state: 'loading', message: 'Загружаем семью и бюджет…' };
     if (modal && modal.type === 'data') renderApp();
-    loadCloudBudget(user.id);
+    startCloudSession(user.id);
   }
 
   function onCloudSignedOut(silent) {
@@ -2131,6 +2247,8 @@
     cloudFetching = false;
     cloudUploading = false;
     authBusy = false;
+    familyBusy = false;
+    cloudFamily = null;
     cloudStatus = { state: 'signed-out', message: '' };
     if (hadUser && !silent) showToast('Вы вышли из аккаунта');
     if (modal && (modal.type === 'data' || modal.type === 'cloud-claim')) {
@@ -2152,19 +2270,20 @@
   }
 
   async function refreshCloudIfNewer() {
-    if (!cloud || !cloudUser || !cloudRowReady || cloudLoadedUserId !== cloudUser.id) return;
+    if (!cloud || !cloudUser || !cloudFamily || !cloudRowReady || cloudLoadedUserId !== cloudUser.id) return;
     if (modal || cloudSyncing || cloudFetching || cloudSaveTimer) return;
     const active = document.activeElement;
     if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
+    const familyId = cloudFamily.id;
     cloudFetching = true;
     try {
       const result = await cloud.from(CLOUD_CONFIG.table)
         .select('data, updated_at')
-        .eq('user_id', cloudUser.id)
+        .eq('family_id', familyId)
         .limit(1);
       if (result.error) throw result.error;
       const cloudRow = Array.isArray(result.data) ? result.data[0] : result.data;
-      if (!cloudUser || !cloudRowReady) return;
+      if (!cloudUser || !cloudFamily || cloudFamily.id !== familyId || !cloudRowReady) return;
       if (cloudRow && cloudRow.data) {
         const remoteTs = Date.parse(cloudRow.updated_at || '') || 0;
         const localTs = Date.parse(lastCloudUpdatedAt || '') || 0;
@@ -2189,7 +2308,7 @@
   }
 
   function maybeRefreshFromCloud() {
-    if (!cloud || !cloudUser || !cloudRowReady) return;
+    if (!cloud || !cloudUser || !cloudFamily || !cloudRowReady) return;
     if (document.visibilityState === 'hidden') return;
     const now = Date.now();
     if (now - lastCloudFocusSync < 8000) return;
@@ -2308,10 +2427,16 @@
         break;
       case 'cloud-retry-load':
         if (cloudUser) {
-          cloudStatus = { state: 'loading', message: 'Загружаем данные из облака…' };
+          cloudStatus = { state: 'loading', message: 'Загружаем семью и бюджет…' };
           renderApp();
-          loadCloudBudget(cloudUser.id);
+          startCloudSession(cloudUser.id);
         }
+        break;
+      case 'family-copy-code':
+        copyFamilyCode();
+        break;
+      case 'family-join':
+        handleFamilyJoin();
         break;
       case 'close-modal':
         closeModal();
@@ -2509,6 +2634,9 @@
     } else if (e.target && e.target.id === 'cloudAuthForm') {
       e.preventDefault();
       handleCloudSignIn();
+    } else if (e.target && e.target.id === 'familyJoinForm') {
+      e.preventDefault();
+      handleFamilyJoin();
     }
   });
 
@@ -2553,7 +2681,7 @@
   window.addEventListener('focus', maybeRefreshFromCloud);
   document.addEventListener('visibilitychange', maybeRefreshFromCloud);
   window.addEventListener('online', function () {
-    if (cloud && cloudUser && cloudRowReady) saveCloudBudget();
+    if (cloud && cloudUser && cloudFamily && cloudRowReady) saveCloudBudget();
   });
 
   if (cloud) {

@@ -1585,6 +1585,31 @@ a { color: inherit; text-decoration: none; }
 .cloud-actions .btn { flex: 1 1 auto; padding: 9px 11px; font-size: 12px; border-radius: 11px; }
 .cloud-actions .btn:disabled, .cloud-auth-actions .btn:disabled { opacity: .6; cursor: default; }
 .cloud-note { margin-top: 10px; font-size: 11px; line-height: 1.5; color: var(--muted); }
+.family-block { margin-top: 14px; padding-top: 14px; border-top: 1px solid #DCE6F5; }
+.family-head { display: flex; align-items: flex-start; gap: 9px; }
+.family-icon { width: 32px; height: 32px; flex: none; border-radius: 10px; display: grid; place-items: center; background: #E1ECFF; color: #3B62B0; }
+.family-icon .icon { width: 17px; height: 17px; }
+.family-head strong { display: block; font-size: 12.5px; font-weight: 600; line-height: 1.35; }
+.family-head p { margin-top: 2px; font-size: 11px; line-height: 1.45; color: var(--muted); }
+.family-code-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; margin-top: 12px; padding: 10px 12px; border-radius: 14px; background: #fff; border: 1px dashed #C9D8F0; }
+.family-code-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.family-code { font-family: var(--font-display); font-weight: 600; font-size: 18px; line-height: 1.15; letter-spacing: .06em; color: #26467F; white-space: nowrap; }
+.family-code-row .btn { flex: none; padding: 8px 10px; font-size: 11.5px; border-radius: 10px; background: #fff; }
+.family-members { display: flex; flex-direction: column; gap: 6px; margin-top: 13px; }
+.family-count { display: inline-block; margin-left: 3px; padding: 0 5px; border-radius: 100px; background: #E1EBFB; color: #3F5F99; font-size: 10px; }
+.family-member { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 11.5px; color: var(--ink-soft); }
+.family-member-avatar { width: 24px; height: 24px; flex: none; border-radius: 8px; display: grid; place-items: center; background: #E7EFFF; color: #3B5E9F; font-size: 9px; font-weight: 700; }
+.family-member-email { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.family-member-email small { font-size: 10px; color: var(--muted); }
+.family-join-form { display: flex; align-items: flex-end; gap: 8px; margin-top: 14px; }
+.family-join-form .field { flex: 1; min-width: 0; gap: 5px; }
+.family-join-form .input { height: 40px; background: #fff; border-color: #D9E4F5; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; }
+.family-join-form .input::placeholder { letter-spacing: 0; text-transform: none; }
+.family-join-form .input:focus { border-color: var(--forest); }
+.family-join-form .btn { flex: none; height: 40px; padding: 0 12px; border-radius: 11px; font-size: 11.5px; white-space: nowrap; }
+.family-note { margin-top: 10px; font-size: 11px; line-height: 1.5; color: var(--muted); }
+.family-message { margin-top: 9px; }
+.cloud-actions .btn:disabled, .cloud-auth-actions .btn:disabled, .family-join-form .btn:disabled { opacity: .6; cursor: default; }
 .data-divider--first { margin-top: 0; }
 
 .data-hero { display: flex; align-items: flex-start; gap: 12px; padding: 14px 15px; border-radius: 18px; background: var(--forest-soft); border: 1px solid #D9E8DE; }
@@ -1986,4 +2011,11 @@ a { color: inherit; text-decoration: none; }
   .modal-body { padding: 14px 16px 18px; }
   .split-box .input { height: 40px; padding-left: 9px; padding-right: 24px; font-size: 13px; }
   .split-box .money-input-suffix { right: 8px; }
+}
+
+@media (max-width: 360px) {
+  .family-code-row { flex-wrap: wrap; }
+  .family-join-form { flex-wrap: wrap; }
+  .family-join-form .field { flex: 1 1 100%; }
+  .family-join-form .btn { width: 100%; }
 }
